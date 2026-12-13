@@ -1,0 +1,10 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+cc_library(
+    name = "connection",
+    hdrs = ["connection.h"],
+    srcs = ["connection.cpp"],
+    copts = ["-std=c++17"],
+    deps = ["@boost.asio//:boost.asio"],
+    visibility = ["//visibility:public"],
+)

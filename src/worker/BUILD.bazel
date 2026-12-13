@@ -1,0 +1,38 @@
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+cc_binary(
+    name = "worker",
+    srcs = ["worker.cpp"],
+    copts = ["-std=c++17"],
+    deps = [
+        ":worker_runtime",
+        "@cli11//:cli11",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "worker_runtime",
+    hdrs = ["worker_runtime.h"],
+    srcs = ["worker_runtime.cpp"],
+    copts = ["-std=c++17"],
+    deps = [
+        "//src/connection:connection",
+        "//src/rpc:rpc",
+        "@boost.asio//:boost.asio",
+        "@nlohmann_json//:json",
+        ":worker_queue"
+    ],
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "worker_queue",
+    hdrs = ["worker_queue.h"],
+    srcs = ["worker_queue.cpp"],
+    deps = [
+        "//src/rpc:rpc"
+    ],
+    visibility = ["//visibility:public"],
+)

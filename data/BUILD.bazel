@@ -1,0 +1,5 @@
+filegroup(
+    name = "inputs",
+    srcs = glob(["*.txt"]),
+    visibility = ["//src/master:__pkg__"],
+)

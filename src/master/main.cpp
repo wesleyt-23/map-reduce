@@ -1,0 +1,42 @@
+#include "src/master/master.h"
+
+#include <CLI/CLI.hpp>
+
+#include <string>
+
+int main(int argc, char* argv[]) {
+    CLI::App app{"MapReduce master"};
+    std::string binary_path;
+    long long map_size;
+    std::string file_path;
+    int num_partitions;
+    int worker_capacity = 10;
+    int num_workers = 0;
+    app.add_option("--worker-binary", binary_path,
+                   "Path to worker executable")
+        ->required();
+    app.add_option("--map-size", map_size,
+                   "Size of map subproblem in bytes")
+        ->required()
+        ->check(CLI::PositiveNumber);
+    app.add_option("--file-path", file_path,
+                   "Path to input file")
+        ->required();
+    app.add_option("--num-partitions", num_partitions,
+                   "Number of partitions for the output")
+        ->required()
+        ->check(CLI::PositiveNumber);
+    app.add_option("--num-partitions", num_partitions,
+                   "Number of partitions for the output")
+        ->check(CLI::NonNegativeNumber);
+    app.add_option("--worker-capacity", worker_capacity,
+                   "Maximum assigned tasks per worker")
+        ->check(CLI::NonNegativeNumber)
+        ->capture_default_str();
+    CLI11_PARSE(app, argc, argv);
+    boost::asio::io_context io;
+    Master master(io, file_path, map_size, num_partitions, num_workers);
+    master.execute(binary_path, worker_capacity);
+    io.run();
+    return 1;
+}

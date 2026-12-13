@@ -1,0 +1,93 @@
+#pragma once
+
+#include <boost/asio/io_context.hpp>
+#include <boost/asio/ip/tcp.hpp>
+#include <boost/filesystem/path.hpp>
+#include <boost/process/v2/process.hpp>
+#include <boost/asio/steady_timer.hpp>
+#include <nlohmann/json_fwd.hpp>
+
+#include <cstddef>
+#include <cstdint>
+#include <deque>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+namespace map_reduce {
+class Connection;
+}
+
+class Master {
+public:
+    struct MapTask {
+        std::string task_id;
+        std::uintmax_t offset;
+        std::uintmax_t end_offset;  // Exclusive.
+    };
+
+    struct WorkerState {
+        const std::string worker_id;
+        std::shared_ptr<map_reduce::Connection> connection;
+        std::size_t capacity;
+        std::unordered_map<std::string, int> pending;
+        std::unordered_set<std::string> current_work;
+        std::vector<std::string> finished;
+    };
+
+    Master(boost::asio::io_context& io, const std::string& input_path,
+           std::uintmax_t split_bytes, int num_partitions, int num_workers = 2);
+
+    std::size_t pending_map_task_count() const noexcept;
+    const MapTask* find_map_task(const std::string& task_id) const;
+    const WorkerState* find_worker_state(const std::string& worker_id) const;
+    std::uint16_t listening_port() const;
+
+    // Dispatches ready tasks immediately through the registered connection.
+    bool register_worker(const std::string& worker_id, int capacity,
+        std::shared_ptr<map_reduce::Connection> connection);
+
+    // Starts the listener and workers. Keep the master alive while running the event loop.
+    void execute(const boost::filesystem::path& worker_binary, int worker_capacity);
+
+private:
+    void create_tasks();
+    void parse_message(const std::shared_ptr<map_reduce::Connection>& connection,
+                       std::string_view data);
+    void assign_task(WorkerState& worker);
+    void assign_task(const std::string& task_id, WorkerState& worker, int attempt);
+    void launch_worker(const std::string& worker_id,
+                       const boost::filesystem::path& worker_binary, int worker_capacity);
+    void begin_accepting();
+    void handle_task_timeout(const std::string& task_id, const std::string& worker_id, int attempt,
+        const std::shared_ptr<map_reduce::Connection>& connection);
+    void handle_disconnect(std::shared_ptr<map_reduce::Connection> connection);
+    void handle_assign_task_response(const std::shared_ptr<map_reduce::Connection>& connection,
+                                     const nlohmann::json& message);
+    void dispatch_map_tasks();
+
+    boost::asio::io_context& io_;
+    boost::asio::ip::tcp::acceptor acceptor_;
+    std::uintmax_t map_size;
+    std::string file_path;
+    const std::uintmax_t file_size_;
+    const std::uintmax_t num_map_tasks_;
+    int num_partitions_;
+    int num_workers_;
+    const int MAX_RETRIES_ = 5;
+
+    std::unordered_map<std::shared_ptr<map_reduce::Connection>, std::optional<std::string>> connections_;
+    std::unordered_map<std::string, std::shared_ptr<boost::process::v2::process>> processes_;
+    std::unordered_map<std::string, WorkerState> byWorkerId_;
+    std::unordered_map<std::string, std::shared_ptr<boost::asio::steady_timer>> pending_tasks_;
+    std::unordered_map<std::string, MapTask> byTaskId_;
+    std::deque<std::string> map_tasks_;
+    std::unordered_map<std::string, int> attempts_by_id_;
+    std::uintmax_t map_tasks_completed_ = 0;
+    std::unordered_map<std::string, int> task_retries_;
+    std::unordered_set<std::string> ready_workers_;
+};

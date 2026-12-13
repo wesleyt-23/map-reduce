@@ -1,0 +1,54 @@
+#pragma once
+
+#include "src/worker/worker_queue.h"
+
+#include <boost/asio/io_context.hpp>
+#include <nlohmann/json_fwd.hpp>
+
+#include <functional>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <vector>
+
+namespace map_reduce {
+class Connection;
+}
+
+using MapFunction = std::function<void(
+    std::string input_location,
+    int reduce_partition_count
+)>;
+
+using ReduceFunction = std::function<void(
+    int reduce_partition,
+    std::string output_location
+)>;
+
+class WorkerRuntime {
+public:
+    WorkerRuntime(MapFunction map, ReduceFunction reduce, std::string master_host,
+                  unsigned short master_port, std::string worker_id, int capacity);
+    void run();
+
+private:
+    MapFunction map_;
+    ReduceFunction reduce_;
+    const std::string master_host_;
+    const unsigned short master_port_;
+    const std::string worker_id_;
+    const int capacity_;
+    boost::asio::io_context io_;
+    std::shared_ptr<map_reduce::Connection> connection_;
+    std::vector<std::thread> workers_;
+    std::thread socket_thread_;
+    WorkerQueue queue_;
+
+    void register_worker();
+    void monitor_socket();
+    void worker_thread();
+    void parse_message(const std::shared_ptr<map_reduce::Connection>& connection, std::string_view data);
+    void handle_assign_task(const std::shared_ptr<map_reduce::Connection>& connection,
+                            const nlohmann::json& request);
+};

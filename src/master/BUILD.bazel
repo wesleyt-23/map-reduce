@@ -1,0 +1,68 @@
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
+
+
+cc_binary(
+    name = "master",
+    srcs = ["main.cpp"],
+    copts = ["-std=c++17"],
+    data = ["//src/worker:worker"],
+    args = [
+        "--worker-binary=$(rootpath //src/worker:worker)",
+    ],
+    deps = [
+        ":master_lib",
+        "@boost.asio//:boost.asio",
+        "@cli11//:cli11",
+    ],
+)
+
+cc_library(
+    name = "master_lib",
+    srcs = ["master.cpp"],
+    hdrs = ["master.h"],
+    copts = ["-std=c++17"],
+    deps = [
+        "//src/connection:connection",
+        "//src/rpc:rpc",
+        "@boost.asio//:boost.asio",
+        "@boost.filesystem//:boost.filesystem",
+        "@boost.process//:boost.process",
+        "@nlohmann_json//:json",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+cc_test(
+    name = "master_test",
+    size = "small",
+    srcs = ["test/master_test.cpp"],
+    deps = [
+        ":master_lib",
+        ":worker_stub",
+        "//src/rpc:rpc",
+        "@boost.asio//:boost.asio",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+        "@nlohmann_json//:json",
+        "@boost.filesystem//:boost.filesystem"
+    ],
+    data = ["//data:inputs"],
+)
+
+cc_library(
+    name = "worker_stub",
+    srcs = ["test/worker_stub.cpp"],
+    hdrs = ["test/worker_stub.h"],
+    copts = ["-std=c++17"],
+    deps = [
+        "//src/connection:connection",
+        "//src/rpc:rpc",
+        "//src/worker:worker_queue",
+        "@boost.asio//:boost.asio",
+        "@boost.filesystem//:boost.filesystem",
+        "@boost.process//:boost.process",
+        "@nlohmann_json//:json",
+    ],
+)
