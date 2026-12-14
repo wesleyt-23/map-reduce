@@ -3,23 +3,23 @@
 #include <iostream>
 
 WorkerQueue::WorkerQueue (int capacity) : capacity_(capacity) {}
-bool WorkerQueue::enqueue(Task& task) {
+EnqueueResult WorkerQueue::enqueue(Task& task) {
     std::lock_guard lock(mutex_);
 
     auto stored_task = byTaskId_.find(task.task_id);
     if (stored_task == byTaskId_.end() && queue_.size() >= capacity_) {
-        return false;
+        return {EnqueueStatus::BUSY, std::nullopt};
     }
 
     auto [entry, inserted] = byTaskId_.try_emplace(task.task_id, task);
     if (!inserted) {
         if (entry->second.attempt == task.attempt) {
-            return true;
+            return {EnqueueStatus::SUCCESS, std::nullopt};
         }
         std::cerr << "Worker queue rejected task " << task.task_id
                   << " attempt " << task.attempt
                   << " (accepted attempt " << entry->second.attempt << ")\n";
-        return false;
+        return {EnqueueStatus::ATTEMPT_CONFLICT, entry->second.attempt};
     }
 
     try {
@@ -29,7 +29,7 @@ bool WorkerQueue::enqueue(Task& task) {
         throw;
     }
     queue_ready_.notify_one();
-    return true;
+    return {EnqueueStatus::SUCCESS, std::nullopt};
 }
 
 Task WorkerQueue::poll() {

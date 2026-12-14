@@ -21,11 +21,23 @@ struct Task {
     std::optional<std::uintmax_t> end_offset = 0;
 };
 
+enum class EnqueueStatus {
+    SUCCESS = 1,
+    BUSY = 2,
+    ATTEMPT_CONFLICT = 3,
+    UNKNOWN_FAILURE = 4
+};
+
+struct EnqueueResult {
+    EnqueueStatus status;
+    std::optional<int> attempt;
+};
+
 class WorkerQueue {
 public:
     // Retries of an accepted attempt succeed without queueing the task again.
     WorkerQueue(int capacity = 10);
-    bool enqueue(Task& task);
+    EnqueueResult enqueue(Task& task);
     Task poll();
 
 private:

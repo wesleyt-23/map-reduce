@@ -90,4 +90,5 @@ private:
     std::uintmax_t map_tasks_completed_ = 0;
     std::unordered_map<std::string, int> task_retries_;
     std::unordered_set<std::string> ready_workers_;
+    std::unordered_set<std::string> failed_map_tasks_;
 };

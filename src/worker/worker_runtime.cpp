@@ -127,8 +127,8 @@ void WorkerRuntime::handle_assign_task(const std::shared_ptr<map_reduce::Connect
     const int attempt = read_integer<int>(request, "attempt", 1);
     std::cout << "WORKER " << worker_id_ << " RECEIVED TASK " << task_id
               << " ATTEMPT " << attempt << std::endl;
-
-    bool was_assigned = false;
+    
+    EnqueueResult result;
     try {
         const int type = read_integer<int>(request, "task_type");
         if (type == static_cast<int>(TaskType::Map)) {
@@ -142,7 +142,7 @@ void WorkerRuntime::handle_assign_task(const std::shared_ptr<map_reduce::Connect
                 read_integer<std::uintmax_t>(request, "offset"),
                 read_integer<std::uintmax_t>(request, "end_offset"),
             };
-            was_assigned = queue_.enqueue(task);
+            result = queue_.enqueue(task);
         } else if (type == static_cast<int>(TaskType::Reduce)) {
                 Task task{
                 task_id,
@@ -154,13 +154,14 @@ void WorkerRuntime::handle_assign_task(const std::shared_ptr<map_reduce::Connect
                 std::nullopt,
                 std::nullopt
             };
-            was_assigned = queue_.enqueue(task);
+            result = queue_.enqueue(task);
         } else {
             throw std::runtime_error("Tasktype " + std::to_string(type) + " is invalid");
         }
     } catch (const std::exception& error) {
         std::cerr << "Worker " << worker_id_ << " rejected task " << task_id
                   << " attempt " << attempt << " (" << error.what() << ")\n";
+        result = {EnqueueStatus::UNKNOWN_FAILURE, std::nullopt};
     }
 
     const json response = {
@@ -168,7 +169,8 @@ void WorkerRuntime::handle_assign_task(const std::shared_ptr<map_reduce::Connect
         {"worker_id", worker_id_},
         {"task_id", task_id},
         {"attempt", attempt},
-        {"was_assigned", was_assigned},
+        {"status", result.status},
+        {"stored_attempt", result.attempt ? json(*result.attempt) : json(nullptr)}
     };
     connection->send(response.dump());
 }

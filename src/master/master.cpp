@@ -179,10 +179,10 @@ void Master::handle_disconnect(std::shared_ptr<map_reduce::Connection> connectio
 void Master::handle_assign_task_response(const std::shared_ptr<Connection>& connection,
                                          const json& message) {
     try {
+        AssignTaskStatus status = message.at("status");
         const auto worker_id = message.at("worker_id");
         const auto task_id = message.at("task_id");
         const int attempt = message.at("attempt");
-        bool was_assigned = message.at("was_assigned");
 
         auto pending_task = pending_tasks_.find(task_id);
         if (pending_task == pending_tasks_.end()) {
@@ -218,21 +218,24 @@ void Master::handle_assign_task_response(const std::shared_ptr<Connection>& conn
             << "assigned to " <<worker_id <<std::endl;
             return;
         }
-        if (stored_pending_task->second != attempt) {
-            std::cerr<< "Failed to parse assign task response because worker" << worker_id << " was "
-            << "assigned attempt " << stored_pending_task->second<< " but acknowledged attempt "
-            << attempt <<std::endl;
+        if (status == AssignTaskStatus::ATTEMPT_CONFLICT) {
+            std::cerr << "Worker " << worker_id << " rejected task " << task_id
+                      << " attempt " << attempt << " (stored attempt "
+                      << message.value("stored_attempt", json(nullptr)) << ")\n";
+            connection->close();
             return;
         }
         pending_task->second->cancel();
         stored_worker->second.pending.erase(task_id);
         pending_tasks_.erase(pending_task);
         task_retries_.erase(task_id);
-        if (!was_assigned) {
+        if (status == AssignTaskStatus::BUSY) {
             map_tasks_.push_back(task_id);
             dispatch_map_tasks();
-        } else {
+        } else if (status == AssignTaskStatus::SUCCESS) {
             stored_worker->second.current_work.insert(task_id);
+        } else if (status == AssignTaskStatus::UNKNOWN_FAILURE) {
+            failed_map_tasks_.insert(task_id);
         }
         if (stored_worker->second.current_work.size() + stored_worker->second.pending.size() < stored_worker->second.capacity) {
             ready_workers_.insert(worker_id);

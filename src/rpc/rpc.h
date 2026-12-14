@@ -2,6 +2,7 @@
 
 #include <string>
 #include <variant>
+#include <optional>
 
 enum class MessageType {
     AssignTaskRequest = 1,
@@ -17,6 +18,7 @@ enum class TaskType {
     Map,
     Reduce
 };
+
 struct AssignTaskRequest {
     std::string task_id;
     TaskType type;
@@ -24,15 +26,27 @@ struct AssignTaskRequest {
     int reduce_partition_count;
     int reduce_partition;
 };
+
+enum class AssignTaskStatus {
+    SUCCESS = 1,
+    BUSY = 2,
+    ATTEMPT_CONFLICT = 3,
+    UNKNOWN_FAILURE = 4
+};
+
 struct AssignTaskResponse  {
     std::string task_id;
     std::string worker_id;
     int attempt;
-    bool was_assigned;
+    AssignTaskStatus status;
+    std::optional<int> stored_attempt;
 };
+
 struct RegisterWorker {
     std::string workerId;
 };
+
+
 using Payload = std::variant<
     AssignTaskRequest,
     AssignTaskResponse,
