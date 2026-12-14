@@ -24,10 +24,18 @@ class Connection;
 
 class Master {
 public:
+    struct TaskState {
+        std::unordered_set<std::string> workers;
+        int failures;
+        int attempt;
+        int assigned;
+    };
+
     struct MapTask {
         std::string task_id;
         std::uintmax_t offset;
-        std::uintmax_t end_offset;  // Exclusive.
+        std::uintmax_t end_offset;
+        TaskState state;
     };
 
     struct WorkerState {
@@ -37,6 +45,7 @@ public:
         std::unordered_map<std::string, int> pending;
         std::unordered_set<std::string> current_work;
         std::vector<std::string> finished;
+        std::unordered_set<std::string> assigned_tasks;
     };
 
     struct AttemptState {
@@ -92,7 +101,6 @@ private:
     std::unordered_map<std::string, WorkerState> byWorkerId_;
     std::unordered_map<std::string, MapTask> byTaskId_;
     std::deque<std::string> map_tasks_;
-    std::unordered_map<std::string, int> attempts_by_id_;
     std::uintmax_t map_tasks_completed_ = 0;
     std::unordered_set<std::string> ready_workers_;
     std::unordered_set<std::string> failed_map_tasks_;
