@@ -39,6 +39,14 @@ public:
         std::vector<std::string> finished;
     };
 
+    struct AttemptState {
+        std::shared_ptr<boost::asio::steady_timer> timer;
+        std::shared_ptr<map_reduce::Connection> connection;
+        int retry;
+        int attempt;
+        std::string worker_id;
+    };
+
     Master(boost::asio::io_context& io, const std::string& input_path,
            std::uintmax_t split_bytes, int num_partitions, int num_workers = 2);
 
@@ -59,12 +67,11 @@ private:
     void parse_message(const std::shared_ptr<map_reduce::Connection>& connection,
                        std::string_view data);
     void assign_task(WorkerState& worker);
-    void assign_task(const std::string& task_id, WorkerState& worker, int attempt);
+    void assign_task(AttemptState& attempt, const std::string& task_id);
     void launch_worker(const std::string& worker_id,
                        const boost::filesystem::path& worker_binary, int worker_capacity);
     void begin_accepting();
-    void handle_task_timeout(const std::string& task_id, const std::string& worker_id, int attempt,
-        const std::shared_ptr<map_reduce::Connection>& connection);
+    void handle_task_timeout(const std::string& attempt_id, const std::string& task_id);
     void handle_disconnect(std::shared_ptr<map_reduce::Connection> connection);
     void handle_assign_task_response(const std::shared_ptr<map_reduce::Connection>& connection,
                                      const nlohmann::json& message);
@@ -83,12 +90,11 @@ private:
     std::unordered_map<std::shared_ptr<map_reduce::Connection>, std::optional<std::string>> connections_;
     std::unordered_map<std::string, std::shared_ptr<boost::process::v2::process>> processes_;
     std::unordered_map<std::string, WorkerState> byWorkerId_;
-    std::unordered_map<std::string, std::shared_ptr<boost::asio::steady_timer>> pending_tasks_;
     std::unordered_map<std::string, MapTask> byTaskId_;
     std::deque<std::string> map_tasks_;
     std::unordered_map<std::string, int> attempts_by_id_;
     std::uintmax_t map_tasks_completed_ = 0;
-    std::unordered_map<std::string, int> task_retries_;
     std::unordered_set<std::string> ready_workers_;
     std::unordered_set<std::string> failed_map_tasks_;
+    std::unordered_map<std::string, AttemptState> attempt_state_;
 };

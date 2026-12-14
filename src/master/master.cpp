@@ -28,6 +28,10 @@ std::uintmax_t count_map_tasks(std::uintmax_t file_size, std::uintmax_t split_by
     return file_size / split_bytes + (file_size % split_bytes != 0);
 }
 
+std::string make_attempt_id(const std::string& task_id, int attempt) {
+    return task_id + ':' + std::to_string(attempt);
+}
+
 }  // namespace
 
 Master::Master(net::io_context& io, const std::string& input_path,
@@ -117,33 +121,35 @@ void Master::dispatch_map_tasks() {
         }
     }
 }
-void Master::handle_task_timeout(const std::string& task_id, const std::string& worker_id, int attempt,
-    const std::shared_ptr<map_reduce::Connection>& connection) {
-    const auto pending = pending_tasks_.find(task_id);
-    if (pending == pending_tasks_.end()) {
-        return;
-    }
-    const auto task_attempt = attempts_by_id_.find(task_id);
-    if (task_attempt == attempts_by_id_.end() || attempt != task_attempt->second) {
-        return;
-    }
+void Master::handle_task_timeout(const std::string& attempt_id, const std::string& task_id) {
+    std::cout<<"Handling attempt timeout for " << attempt_id <<std::endl;
 
-    const auto worker = byWorkerId_.find(worker_id);
+    auto entry = attempt_state_.find(attempt_id);
+    if (entry == attempt_state_.end()) {
+        std::cerr << "Handling attempt timeout failed because attempt doesn't exist" <<std::endl;
+        return;
+    }
+    AttemptState& attempt = entry->second;
+
+    const auto worker = byWorkerId_.find(attempt.worker_id);
     if (worker != byWorkerId_.end()) {
         const auto assignment = worker->second.pending.find(task_id);
-        if (assignment != worker->second.pending.end() && assignment->second == attempt && task_retries_[task_id] < MAX_RETRIES_) {
-            assign_task(task_id, worker->second, attempt);
+        if (assignment != worker->second.pending.end() && assignment->second == attempt.attempt
+            && attempt.retry < MAX_RETRIES_) {
+            assign_task(attempt, task_id);
+            std::cout << "Retrying attempt " << attempt_id <<std::endl;
             return;
         }
     }
-    if (task_retries_[task_id] >= MAX_RETRIES_) {
-        connection->close();
+    if (attempt.retry >= MAX_RETRIES_) {
+        attempt.connection->close();
         return;
     }
 
-    task_retries_.erase(task_id);
+    std::cerr << "Handling attempt timeout failed because worker doesn't exist or task was not sent to worker." 
+        << " Deleting attempt state and requeueing task." << std::endl;
+    attempt_state_.erase(attempt_id);
     map_tasks_.push_back(task_id);
-    pending_tasks_.erase(pending);
     if (worker != byWorkerId_.end()) { 
         worker->second.pending.erase(task_id);
     }
@@ -157,17 +163,23 @@ void Master::handle_disconnect(std::shared_ptr<map_reduce::Connection> connectio
     std::optional<std::string> worker_id = entry->second;
     if (worker_id.has_value()) {
         std::string id = *(worker_id);
+        std::cout<<"Disconnecting from worker " << *(worker_id) << std::endl;
         for (const std::string task_id : byWorkerId_[id].current_work) {
             map_tasks_.push_back(task_id);
         }
         for (const auto pair : byWorkerId_[id].pending) {
-            auto task_attempt = attempts_by_id_.find(pair.first);
-            if (task_attempt != attempts_by_id_.end() && task_attempt->second == pair.second) {
-                pending_tasks_[pair.first]->cancel();
-                pending_tasks_.erase(pair.first);
-                map_tasks_.push_back(pair.first);
-                task_retries_.erase(pair.first);
+            const std::string attempt_id = make_attempt_id(pair.first, pair.second);
+            auto attempt = attempt_state_.find(attempt_id);
+            if (attempt != attempt_state_.end()) {
+                if (attempt->second.timer != nullptr) {
+                    attempt->second.timer->cancel();
+                }
+                attempt_state_.erase(attempt_id);
+            } else {
+                std::cerr<< "Attempt " << attempt_id << " assigned to worker " << *(worker_id)
+                    << " does not exist" << std::endl;
             }
+            map_tasks_.push_back(pair.first);
         }
         byWorkerId_.erase(id);
         ready_workers_.erase(id);
@@ -186,22 +198,21 @@ void Master::handle_assign_task_response(const std::shared_ptr<Connection>& conn
         const auto task_id = response.identity.task_id;
         const int attempt = response.identity.attempt;
         const std::optional<int> acked_attempt = response.stored_attempt;
+        const std::string attempt_id = make_attempt_id(task_id, attempt);
+        std::cout << "Recieved assign task response for attempt " << attempt_id << std::endl;
 
-        auto pending_task = pending_tasks_.find(task_id);
-        if (pending_task == pending_tasks_.end()) {
-            std::cerr << "Failed to parse assign task response because " << task_id << " was not "
-            << "a pending task"<<std::endl;
+        auto curr_attempt = attempt_state_.find(attempt_id);
+        if (curr_attempt == attempt_state_.end()) {
+            std::cerr << "Failed to handle assign task response for " << attempt_id
+                << " because the attempt id does not exist" << std::endl;
             return;
         }
-        auto stored_attempt = attempts_by_id_.find(task_id);
-        if (stored_attempt == attempts_by_id_.end()) {
-            std::cerr<< "Failed to parse assign task response because " << task_id << " does not "
-            << "have an attempt number"<<std::endl;
-            return;
-        }
-        if (stored_attempt->second != attempt) {
-            std::cerr<< "Failed to parse assign task response because " << task_id << " has expected "
-            << "attempt "<< stored_attempt->second <<" but request had " <<attempt <<std::endl;
+        AttemptState attempt_state = curr_attempt->second;
+
+        if (attempt_state.worker_id != worker_id) {
+            std::cerr << "Failed to handle assign task response for " << attempt_id
+                << " because the worker ID was unexpected. Expected worker id: "
+                << attempt_state.worker_id <<". Actual: " << worker_id << std::endl;
             return;
         }
         auto stored_worker = byWorkerId_.find(worker_id);
@@ -210,7 +221,7 @@ void Master::handle_assign_task_response(const std::shared_ptr<Connection>& conn
             << "exist"<<std::endl;
             return;
         }
-        if (stored_worker->second.connection != connection) {
+        if (stored_worker->second.connection != connection || attempt_state.connection != connection) {
             std::cerr<< "Failed to parse assign task response because message was sent on wrong connection"
             <<std::endl;
             return;
@@ -228,10 +239,9 @@ void Master::handle_assign_task_response(const std::shared_ptr<Connection>& conn
             connection->close();
             return;
         }
-        pending_task->second->cancel();
+        attempt_state.timer->cancel();
         stored_worker->second.pending.erase(task_id);
-        pending_tasks_.erase(pending_task);
-        task_retries_.erase(task_id);
+        attempt_state_.erase(attempt_id);
         if (status == AssignTaskStatus::BUSY) {
             map_tasks_.push_back(task_id);
             dispatch_map_tasks();
@@ -271,32 +281,50 @@ void Master::parse_message(const std::shared_ptr<Connection>& connection, std::s
     }
 }
 
-void Master::assign_task(const std::string& task_id, WorkerState& worker, int attempt) {
+void Master::assign_task(AttemptState& attempt, const std::string& task_id) {
     const MapTask& task = byTaskId_.at(task_id);
     const json request = AssignTaskRequest{
-        {task.task_id, attempt},
+        {task.task_id, attempt.attempt},
         num_partitions_,
         MapAssignment{file_path, task.offset, task.end_offset},
     };
-    worker.connection->send(request.dump());
+    const auto attempt_id = make_attempt_id(task_id, attempt.attempt);
 
     auto timer = std::make_shared<boost::asio::steady_timer>(io_);
     timer->expires_after(std::chrono::seconds(1));
-    timer->async_wait([this, task_id, worker_id = worker.worker_id, attempt, connection = worker.connection]
+    timer->async_wait([this, task_id, attempt_id]
         (const boost::system::error_code& ec) {
         if (!ec) {
-            handle_task_timeout(task_id, worker_id, attempt, connection);
+            handle_task_timeout(attempt_id, task_id);
         }
     });
-    worker.pending[task_id] = attempt;
-    pending_tasks_[task_id] = std::move(timer);
-    task_retries_[task_id]++;
+    attempt.connection->send(request.dump());
+    attempt.timer = std::move(timer);
+    attempt.retry++;
 }
 
 void Master::assign_task(WorkerState& worker) {
     const auto& task_id = map_tasks_.front();
+    if (worker.pending.count(task_id) != 0) {
+        throw std::logic_error("Worker already has a pending attempt for " + task_id);
+    }
+
     const int attempt = ++attempts_by_id_[task_id];
-    assign_task(task_id, worker, attempt);
+    const auto attempt_id = make_attempt_id(task_id, attempt);
+    auto [entry, inserted] = attempt_state_.try_emplace(
+        attempt_id, AttemptState{nullptr, worker.connection, 0, attempt, worker.worker_id});
+    if (!inserted) {
+        throw std::logic_error("Attempt already exists: " + attempt_id);
+    }
+
+    try {
+        worker.pending.emplace(task_id, attempt);
+        assign_task(entry->second, task_id);
+    } catch (...) {
+        worker.pending.erase(task_id);
+        attempt_state_.erase(entry);
+        throw;
+    }
     map_tasks_.pop_front();
 }
 
