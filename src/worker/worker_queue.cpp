@@ -8,18 +8,18 @@ EnqueueResult WorkerQueue::enqueue(Task& task) {
 
     auto stored_task = byTaskId_.find(task.task_id);
     if (stored_task == byTaskId_.end() && queue_.size() >= capacity_) {
-        return {EnqueueStatus::BUSY, std::nullopt};
+        return {AssignTaskStatus::BUSY, std::nullopt};
     }
 
     auto [entry, inserted] = byTaskId_.try_emplace(task.task_id, task);
     if (!inserted) {
         if (entry->second.attempt == task.attempt) {
-            return {EnqueueStatus::SUCCESS, std::nullopt};
+            return {AssignTaskStatus::SUCCESS, std::nullopt};
         }
         std::cerr << "Worker queue rejected task " << task.task_id
                   << " attempt " << task.attempt
                   << " (accepted attempt " << entry->second.attempt << ")\n";
-        return {EnqueueStatus::ATTEMPT_CONFLICT, entry->second.attempt};
+        return {AssignTaskStatus::ATTEMPT_CONFLICT, entry->second.attempt};
     }
 
     try {
@@ -29,7 +29,7 @@ EnqueueResult WorkerQueue::enqueue(Task& task) {
         throw;
     }
     queue_ready_.notify_one();
-    return {EnqueueStatus::SUCCESS, std::nullopt};
+    return {AssignTaskStatus::SUCCESS, std::nullopt};
 }
 
 Task WorkerQueue::poll() {

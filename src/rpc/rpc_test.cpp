@@ -5,6 +5,7 @@
 
 #include <limits>
 #include <stdexcept>
+#include <utility>
 
 namespace {
 
@@ -73,6 +74,83 @@ TEST(AssignTaskRequestTest, RejectsInvalidPayloadWithReadableIdentity) {
     EXPECT_EQ(identity.attempt, 1);
     message["attempt"] = 0;
     EXPECT_THROW(message.get<AssignTaskIdentity>(), std::invalid_argument);
+}
+
+const json conflict_message = json::parse(R"({
+    "message_type": 2,
+    "task_id": "map_task_0",
+    "worker_id": "worker-1",
+    "attempt": 2,
+    "status": 3,
+    "stored_attempt": 0
+})");
+
+TEST(AssignTaskResponseTest, ConflictRoundTripsWithStoredAttemptZero) {
+    const auto response = conflict_message.get<AssignTaskResponse>();
+    EXPECT_EQ(response.identity.task_id, "map_task_0");
+    EXPECT_EQ(response.identity.attempt, 2);
+    EXPECT_EQ(response.worker_id, "worker-1");
+    EXPECT_EQ(response.status, AssignTaskStatus::ATTEMPT_CONFLICT);
+    ASSERT_TRUE(response.stored_attempt.has_value());
+    EXPECT_EQ(*response.stored_attempt, 0);
+    EXPECT_EQ(json(response), conflict_message);
+}
+
+TEST(AssignTaskResponseTest, NonConflictRequiresAnEmptyStoredAttempt) {
+    for (const auto& [code, status] : {
+             std::pair{1, AssignTaskStatus::SUCCESS},
+             std::pair{2, AssignTaskStatus::BUSY},
+             std::pair{4, AssignTaskStatus::UNKNOWN_FAILURE},
+         }) {
+        SCOPED_TRACE(code);
+        auto message = conflict_message;
+        message["status"] = code;
+        message.erase("stored_attempt");
+        const auto response = message.get<AssignTaskResponse>();
+        EXPECT_EQ(response.status, status);
+        EXPECT_FALSE(response.stored_attempt.has_value());
+        EXPECT_TRUE(json(response).value("stored_attempt", json(nullptr)).is_null());
+
+        message["stored_attempt"] = nullptr;
+        EXPECT_FALSE(message.get<AssignTaskResponse>().stored_attempt.has_value());
+        message["stored_attempt"] = 0;
+        EXPECT_THROW(message.get<AssignTaskResponse>(), std::invalid_argument);
+    }
+}
+
+TEST(AssignTaskResponseTest, RejectsMissingOrInvalidConflictStoredAttempt) {
+    auto message = conflict_message;
+    message.erase("stored_attempt");
+    EXPECT_THROW(message.get<AssignTaskResponse>(), std::invalid_argument);
+
+    for (const auto& value : {json(nullptr), json(-1), json("0"), json(0.0)}) {
+        SCOPED_TRACE(value.dump());
+        message["stored_attempt"] = value;
+        EXPECT_THROW(message.get<AssignTaskResponse>(), std::invalid_argument);
+    }
+}
+
+TEST(AssignTaskResponseTest, RejectsUnknownOrMalformedStatus) {
+    auto message = conflict_message;
+    message.erase("stored_attempt");
+    for (const auto& value : {json(0), json(5), json("1"), json(1.0)}) {
+        SCOPED_TRACE(value.dump());
+        message["status"] = value;
+        EXPECT_THROW(message.get<AssignTaskResponse>(), std::invalid_argument);
+    }
+    message.erase("status");
+    EXPECT_THROW(message.get<AssignTaskResponse>(), json::out_of_range);
+}
+
+TEST(AssignTaskResponseTest, RejectsEncodingInconsistentStoredAttempt) {
+    auto response = conflict_message.get<AssignTaskResponse>();
+    json encoded;
+    response.stored_attempt.reset();
+    EXPECT_THROW(to_json(encoded, response), std::invalid_argument);
+
+    response.status = AssignTaskStatus::SUCCESS;
+    response.stored_attempt = 0;
+    EXPECT_THROW(to_json(encoded, response), std::invalid_argument);
 }
 
 }  // namespace

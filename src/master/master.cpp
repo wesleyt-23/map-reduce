@@ -179,10 +179,13 @@ void Master::handle_disconnect(std::shared_ptr<map_reduce::Connection> connectio
 void Master::handle_assign_task_response(const std::shared_ptr<Connection>& connection,
                                          const json& message) {
     try {
-        AssignTaskStatus status = message.at("status");
-        const auto worker_id = message.at("worker_id");
-        const auto task_id = message.at("task_id");
-        const int attempt = message.at("attempt");
+        AssignTaskResponse response {};
+        message.get_to(response);
+        AssignTaskStatus status = response.status;
+        const auto worker_id = response.worker_id;
+        const auto task_id = response.identity.task_id;
+        const int attempt = response.identity.attempt;
+        const std::optional<int> acked_attempt = response.stored_attempt;
 
         auto pending_task = pending_tasks_.find(task_id);
         if (pending_task == pending_tasks_.end()) {
@@ -221,7 +224,7 @@ void Master::handle_assign_task_response(const std::shared_ptr<Connection>& conn
         if (status == AssignTaskStatus::ATTEMPT_CONFLICT) {
             std::cerr << "Worker " << worker_id << " rejected task " << task_id
                       << " attempt " << attempt << " (stored attempt "
-                      << message.value("stored_attempt", json(nullptr)) << ")\n";
+                      << acked_attempt.value() << ")\n";
             connection->close();
             return;
         }

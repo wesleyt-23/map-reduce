@@ -43,11 +43,6 @@ struct AssignTaskRequest {
     std::variant<MapAssignment, ReduceAssignment> assignment;
 };
 
-MessageType read_message_type(const nlohmann::json& message);
-void from_json(const nlohmann::json& message, AssignTaskIdentity& identity);
-void to_json(nlohmann::json& message, const AssignTaskRequest& request);
-void from_json(const nlohmann::json& message, AssignTaskRequest& request);
-
 enum class AssignTaskStatus {
     SUCCESS = 1,
     BUSY = 2,
@@ -56,9 +51,8 @@ enum class AssignTaskStatus {
 };
 
 struct AssignTaskResponse  {
-    std::string task_id;
+    AssignTaskIdentity identity;
     std::string worker_id;
-    int attempt;
     AssignTaskStatus status;
     std::optional<int> stored_attempt;
 };
@@ -77,3 +71,10 @@ struct Message {
     MessageHeader header;
     Payload payload;
 };
+
+MessageType read_message_type(const nlohmann::json& message);
+void from_json(const nlohmann::json& message, AssignTaskIdentity& identity);
+void to_json(nlohmann::json& message, const AssignTaskRequest& request);
+void to_json(nlohmann::json& message, const AssignTaskResponse& response);
+void from_json(const nlohmann::json& message, AssignTaskRequest& request);
+void from_json(const nlohmann::json& message, AssignTaskResponse& response);

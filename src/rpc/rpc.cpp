@@ -62,6 +62,27 @@ void to_json(json& message, const AssignTaskRequest& request) {
     }
 }
 
+void to_json(json& message, const AssignTaskResponse& response) {
+    message = {
+        {"message_type", MessageType::AssignTaskResponse},
+        {"task_id", response.identity.task_id},
+        {"attempt", response.identity.attempt},
+        {"status", response.status},
+        {"worker_id", response.worker_id}
+    };
+
+    if (response.status == AssignTaskStatus::ATTEMPT_CONFLICT) {
+        if (!response.stored_attempt.has_value()) {
+            throw std::invalid_argument("Attempt conflict response must specify stored attempt");
+        }
+        message["stored_attempt"] = response.stored_attempt.value();
+    } else {
+        if (response.stored_attempt.has_value()) {
+            throw std::invalid_argument("Only attempt conflict response must specify stored attempt");
+        }
+    }
+}
+
 void from_json(const json& message, AssignTaskRequest& request) {
     if (read_message_type(message) != MessageType::AssignTaskRequest) {
         throw std::invalid_argument("Expected an assign task request");
@@ -92,4 +113,40 @@ void from_json(const json& message, AssignTaskRequest& request) {
         return;
     }
     throw std::runtime_error("Tasktype " + std::to_string(type) + " is invalid");
+}
+
+void from_json(const json& message, AssignTaskResponse& response) {
+    if (read_message_type(message) != MessageType::AssignTaskResponse) {
+        throw std::invalid_argument("Expected an assign task request");
+    }
+    const int raw_status = read_integer<int>(message, "status");
+
+    switch (raw_status) {
+    case static_cast<int>(AssignTaskStatus::SUCCESS):
+    case static_cast<int>(AssignTaskStatus::BUSY):
+    case static_cast<int>(AssignTaskStatus::ATTEMPT_CONFLICT):
+    case static_cast<int>(AssignTaskStatus::UNKNOWN_FAILURE):
+        break;
+    default:
+        throw std::invalid_argument("Unknown assign task status: " +
+                                    std::to_string(raw_status));
+    }
+
+    const auto status = static_cast<AssignTaskStatus>(raw_status);
+    bool is_attempt_conflict = status == AssignTaskStatus::ATTEMPT_CONFLICT;
+    std::optional<int> stored_attempt;
+    if (message.contains("stored_attempt") &&
+        !message.at("stored_attempt").is_null()) {
+        stored_attempt = read_integer<int>(message, "stored_attempt");
+    }
+    if (is_attempt_conflict != stored_attempt.has_value()) {
+        throw std::invalid_argument("Stored attempt must be set only for attempt conflict responses");
+    }
+    auto identity = message.get<AssignTaskIdentity>();
+    response = {
+        std::move(identity),
+        message.at("worker_id"),
+        status,
+        stored_attempt
+    };
 }

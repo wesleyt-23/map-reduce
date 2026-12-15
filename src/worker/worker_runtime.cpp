@@ -124,16 +124,14 @@ void WorkerRuntime::handle_assign_task(const std::shared_ptr<map_reduce::Connect
         request.identity = message.get<AssignTaskIdentity>();
         std::cerr << "Worker " << worker_id_ << " rejected task " << request.identity.task_id
                   << " attempt " << request.identity.attempt << " (" << error.what() << ")\n";
-        result = {EnqueueStatus::UNKNOWN_FAILURE, std::nullopt};
+        result = {AssignTaskStatus::UNKNOWN_FAILURE, std::nullopt};
     }
 
-    const json response = {
-        {"message_type", MessageType::AssignTaskResponse},
-        {"worker_id", worker_id_},
-        {"task_id", request.identity.task_id},
-        {"attempt", request.identity.attempt},
-        {"status", result.status},
-        {"stored_attempt", result.attempt ? json(*result.attempt) : json(nullptr)}
+    const json response = AssignTaskResponse {
+        request.identity,
+        worker_id_,
+        result.status,
+        result.attempt
     };
     connection->send(response.dump());
 }

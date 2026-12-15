@@ -21,15 +21,8 @@ struct Task {
     std::optional<std::uintmax_t> end_offset = 0;
 };
 
-enum class EnqueueStatus {
-    SUCCESS = 1,
-    BUSY = 2,
-    ATTEMPT_CONFLICT = 3,
-    UNKNOWN_FAILURE = 4
-};
-
 struct EnqueueResult {
-    EnqueueStatus status;
+    AssignTaskStatus status;
     std::optional<int> attempt;
 };
 
