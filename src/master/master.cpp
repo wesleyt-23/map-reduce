@@ -36,7 +36,7 @@ std::string make_attempt_id(const std::string& task_id, int attempt) {
 
 Master::Master(net::io_context& io, const std::string& input_path,
                std::uintmax_t split_bytes, int num_partitions,
-                int num_workers)
+               int num_workers, int max_concurrent)
     : io_(io),
       acceptor_(io),
       map_size(split_bytes),
@@ -44,7 +44,8 @@ Master::Master(net::io_context& io, const std::string& input_path,
       file_size_(boost::filesystem::file_size(file_path)),
       num_map_tasks_(count_map_tasks(file_size_, map_size)),
       num_partitions_(num_partitions),
-      num_workers_(num_workers) {
+      num_workers_(num_workers),
+      MAX_CONCURRENT_WORKERS (max_concurrent) {
     if (num_partitions_ <= 0) {
         throw std::invalid_argument("Partition count must be positive");
     }
@@ -67,6 +68,18 @@ const Master::MapTask* Master::find_map_task(const std::string& task_id) const {
 const Master::WorkerState* Master::find_worker_state(const std::string& worker_id) const {
     const auto state = byWorkerId_.find(worker_id);
     return state == byWorkerId_.end() ? nullptr : &state->second;
+}
+
+bool Master::should_assign(const std::string& task_id) {
+    if (completed_tasks_.count(task_id) || failed_map_tasks_.count(task_id)) {
+        return false;
+    }
+    auto task = byTaskId_.find(task_id);
+    if (task == byTaskId_.end()) {
+        return false;
+    }
+    TaskState& state = task->second.state;
+    return state.assigned + state.failures < MAX_CONCURRENT_WORKERS;
 }
 
 void Master::create_tasks() {
@@ -109,12 +122,21 @@ void Master::dispatch_map_tasks() {
     for (auto it = ready_workers_.begin(); it != ready_workers_.end() && map_tasks_.size() != 0; ) {
         const auto& worker = byWorkerId_.find(*it);
         if (worker != byWorkerId_.end()) {
+            size_t max_iters = map_tasks_.size();
             int current_work = worker->second.pending.size() + worker->second.current_work.size();
-            for (int i = current_work; i < worker->second.capacity && map_tasks_.size() != 0; i++) {
+            for (size_t _ = 0; _ < max_iters && current_work < worker->second.capacity; _++) {
+                if (!should_assign(map_tasks_.front())) {
+                    map_tasks_.pop_front();
+                    continue;
+                }
                 assign_task(worker->second);
+                current_work = worker->second.pending.size() + worker->second.current_work.size();
+                if (should_assign(map_tasks_.front())) {
+                    map_tasks_.push_back(map_tasks_.front());
+                }
+                map_tasks_.pop_front();
             }
-            int assigned_work = worker->second.pending.size() + worker->second.current_work.size();
-            if (assigned_work == worker->second.capacity) {
+            if (current_work == worker->second.capacity) {
                 it = ready_workers_.erase(it);
             } else {
                 ++it;
@@ -151,9 +173,13 @@ void Master::handle_task_timeout(const std::string& attempt_id, const std::strin
     attempt_state_.erase(entry);
     const auto task = byTaskId_.find(task_id);
     if (task != byTaskId_.end()) {
+        bool was_in_queue = should_assign(task_id);
         --task->second.state.assigned;
+        if (!was_in_queue && should_assign(task_id)) {
+            map_tasks_.push_back(task_id);
+            dispatch_map_tasks();
+        }
     }
-    map_tasks_.push_back(task_id);
 }
 
 void Master::handle_disconnect(std::shared_ptr<map_reduce::Connection> connection) {
@@ -180,12 +206,15 @@ void Master::handle_disconnect(std::shared_ptr<map_reduce::Connection> connectio
                 std::cerr << "Task assigned to worker " << *(worker_id)
                     << " doesn't exist" << std::endl;
             } else {
+                bool task_was_queued = should_assign(task_id);
                 --task->second.state.assigned;
-                map_tasks_.push_back(task_id);
+                if (!task_was_queued && should_assign(task_id)) {
+                    map_tasks_.push_back(task_id);
+                }
             }
         }
-        for (const auto& pair : byWorkerId_[id].pending) {
-            const std::string attempt_id = make_attempt_id(pair.first, pair.second);
+        for (const auto& [task_id, attempt_number] : byWorkerId_[id].pending) {
+            const std::string attempt_id = make_attempt_id(task_id, attempt_number);
             auto attempt = attempt_state_.find(attempt_id);
             if (attempt != attempt_state_.end()) {
                 if (attempt->second.timer != nullptr) {
@@ -196,13 +225,16 @@ void Master::handle_disconnect(std::shared_ptr<map_reduce::Connection> connectio
                 std::cerr<< "Attempt " << attempt_id << " assigned to worker " << *(worker_id)
                     << " does not exist" << std::endl;
             }
-            auto task = byTaskId_.find(pair.first);
+            auto task = byTaskId_.find(task_id);
             if (task == byTaskId_.end()) {
                 std::cerr << "Task assigned to worker " << *(worker_id)
                     << " doesn't exist" << std::endl;
             } else {
+                bool task_was_queued = should_assign(task_id);
                 --task->second.state.assigned;
-                map_tasks_.push_back(pair.first);
+                if (!task_was_queued && should_assign(task_id)) {
+                    map_tasks_.push_back(task_id);
+                }
             }
         }
         byWorkerId_.erase(id);
@@ -280,13 +312,18 @@ void Master::handle_assign_task_response(const std::shared_ptr<Connection>& conn
         stored_worker->second.pending.erase(task_id);
         attempt_state_.erase(attempt_id);
         if (status == AssignTaskStatus::BUSY) {
+            bool was_in_queue = should_assign(task_id);
             --task->second.state.assigned;
-            map_tasks_.push_back(task_id);
+            if (!was_in_queue && should_assign(task_id)) {
+                map_tasks_.push_back(task_id);
+            }
             dispatch_map_tasks();
         } else if (status == AssignTaskStatus::UNKNOWN_FAILURE) {
             ++task->second.state.failures;
             --task->second.state.assigned;
-            failed_map_tasks_.insert(task_id);
+            if (task->second.state.failures == MAX_CONCURRENT_WORKERS) {
+                failed_map_tasks_.insert(task_id);
+            }
         }
         if (stored_worker->second.current_work.size() + stored_worker->second.pending.size() < stored_worker->second.capacity) {
             ready_workers_.insert(worker_id);
@@ -377,7 +414,6 @@ void Master::assign_task(WorkerState& worker) {
         throw;
     }
     ++task_state.assigned;
-    map_tasks_.pop_front();
 }
 
 void Master::launch_worker(const std::string& worker_id,

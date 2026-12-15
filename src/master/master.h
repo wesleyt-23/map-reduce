@@ -57,7 +57,8 @@ public:
     };
 
     Master(boost::asio::io_context& io, const std::string& input_path,
-           std::uintmax_t split_bytes, int num_partitions, int num_workers = 2);
+           std::uintmax_t split_bytes, int num_partitions, int num_workers = 2,
+           int max_concurrent = 2);
 
     std::size_t pending_map_task_count() const noexcept;
     const MapTask* find_map_task(const std::string& task_id) const;
@@ -85,6 +86,7 @@ private:
     void handle_assign_task_response(const std::shared_ptr<map_reduce::Connection>& connection,
                                      const nlohmann::json& message);
     void dispatch_map_tasks();
+    bool should_assign(const std::string& task_id);
 
     boost::asio::io_context& io_;
     boost::asio::ip::tcp::acceptor acceptor_;
@@ -95,6 +97,7 @@ private:
     int num_partitions_;
     int num_workers_;
     const int MAX_RETRIES_ = 5;
+    const int MAX_CONCURRENT_WORKERS;
 
     std::unordered_map<std::shared_ptr<map_reduce::Connection>, std::optional<std::string>> connections_;
     std::unordered_map<std::string, std::shared_ptr<boost::process::v2::process>> processes_;
@@ -105,4 +108,5 @@ private:
     std::unordered_set<std::string> ready_workers_;
     std::unordered_set<std::string> failed_map_tasks_;
     std::unordered_map<std::string, AttemptState> attempt_state_;
+    std::unordered_set<std::string> completed_tasks_;
 };
