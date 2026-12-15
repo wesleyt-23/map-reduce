@@ -50,5 +50,5 @@ private:
     void worker_thread();
     void parse_message(const std::shared_ptr<map_reduce::Connection>& connection, std::string_view data);
     void handle_assign_task(const std::shared_ptr<map_reduce::Connection>& connection,
-                            const nlohmann::json& request);
+                            const nlohmann::json& message);
 };

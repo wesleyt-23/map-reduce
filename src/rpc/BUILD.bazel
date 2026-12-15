@@ -1,7 +1,24 @@
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
 
 cc_library(
     name = "rpc",
+    srcs = ["rpc.cpp"],
     hdrs = ["rpc.h"],
+    copts = ["-std=c++17"],
     visibility = ["//visibility:public"],
+    deps = ["@nlohmann_json//:json"],
+)
+
+cc_test(
+    name = "rpc_test",
+    size = "small",
+    srcs = ["rpc_test.cpp"],
+    copts = ["-std=c++17"],
+    deps = [
+        ":rpc",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+        "@nlohmann_json//:json",
+    ],
 )

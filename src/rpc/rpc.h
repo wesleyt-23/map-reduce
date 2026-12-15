@@ -1,8 +1,11 @@
 #pragma once
 
+#include <nlohmann/json_fwd.hpp>
+
+#include <cstdint>
+#include <optional>
 #include <string>
 #include <variant>
-#include <optional>
 
 enum class MessageType {
     AssignTaskRequest = 1,
@@ -19,13 +22,31 @@ enum class TaskType {
     Reduce
 };
 
-struct AssignTaskRequest {
-    std::string task_id;
-    TaskType type;
+struct MapAssignment {
     std::string location;
-    int reduce_partition_count;
-    int reduce_partition;
+    std::uintmax_t offset;
+    std::uintmax_t end_offset;
 };
+
+struct ReduceAssignment {
+    int partition;
+};
+
+struct AssignTaskIdentity {
+    std::string task_id;
+    int attempt;
+};
+
+struct AssignTaskRequest {
+    AssignTaskIdentity identity;
+    int partition_count;
+    std::variant<MapAssignment, ReduceAssignment> assignment;
+};
+
+MessageType read_message_type(const nlohmann::json& message);
+void from_json(const nlohmann::json& message, AssignTaskIdentity& identity);
+void to_json(nlohmann::json& message, const AssignTaskRequest& request);
+void from_json(const nlohmann::json& message, AssignTaskRequest& request);
 
 enum class AssignTaskStatus {
     SUCCESS = 1,

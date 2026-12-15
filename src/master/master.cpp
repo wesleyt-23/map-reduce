@@ -271,15 +271,10 @@ void Master::parse_message(const std::shared_ptr<Connection>& connection, std::s
 
 void Master::assign_task(const std::string& task_id, WorkerState& worker, int attempt) {
     const MapTask& task = byTaskId_.at(task_id);
-    const json request = {
-        {"message_type", MessageType::AssignTaskRequest},
-        {"task_type", TaskType::Map},
-        {"attempt", attempt},
-        {"location", file_path},
-        {"offset", task.offset},
-        {"end_offset", task.end_offset},
-        {"task_id", task.task_id},
-        {"partition_count", num_partitions_},
+    const json request = AssignTaskRequest{
+        {task.task_id, attempt},
+        num_partitions_,
+        MapAssignment{file_path, task.offset, task.end_offset},
     };
     worker.connection->send(request.dump());
 

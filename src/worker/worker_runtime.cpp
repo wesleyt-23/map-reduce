@@ -7,10 +7,8 @@
 #include <boost/asio/ip/tcp.hpp>
 #include <nlohmann/json.hpp>
 
-#include <cstdint>
 #include <exception>
 #include <iostream>
-#include <limits>
 #include <optional>
 #include <stdexcept>
 #include <utility>
@@ -21,27 +19,18 @@ using nlohmann::json;
 
 namespace {
 
-const std::string& read_required_string(const json& message, const char* key) {
-    const auto* value = message.at(key).get_ptr<const std::string*>();
-    if (value == nullptr || value->empty()) {
-        throw std::invalid_argument(std::string(key) + " must be a nonempty string");
+Task make_queued_task(const AssignTaskRequest& request) {
+    const auto& [task_id, attempt] = request.identity;
+    if (const auto* map = std::get_if<MapAssignment>(&request.assignment)) {
+        return {
+            task_id, attempt, TaskType::Map, map->location, request.partition_count,
+            std::nullopt, map->offset, map->end_offset,
+        };
     }
-    return *value;
-}
-
-template <typename Integer>
-Integer read_integer(const json& message, const char* key, std::uintmax_t minimum = 0) {
-    const auto& value = message.at(key);
-    if (!value.is_number_integer() ||
-        (!value.is_number_unsigned() && value.get<json::number_integer_t>() < 0)) {
-        throw std::invalid_argument(std::string(key) + " must be a nonnegative integer");
-    }
-
-    const auto number = value.get<std::uintmax_t>();
-    if (number < minimum || number > static_cast<std::uintmax_t>(std::numeric_limits<Integer>::max())) {
-        throw std::invalid_argument(std::string(key) + " is outside its valid range");
-    }
-    return static_cast<Integer>(number);
+    return {
+        task_id, attempt, TaskType::Reduce, std::nullopt, request.partition_count,
+        std::get<ReduceAssignment>(request.assignment).partition, std::nullopt, std::nullopt,
+    };
 }
 
 }  // namespace
@@ -110,8 +99,7 @@ void WorkerRuntime::parse_message(const std::shared_ptr<map_reduce::Connection>&
                                   std::string_view data) {
     try {
         const json message = json::parse(data);
-        const int type = read_integer<int>(message, "message_type");
-        if (type == static_cast<int>(MessageType::AssignTaskRequest)) {
+        if (read_message_type(message) == MessageType::AssignTaskRequest) {
             handle_assign_task(connection, message);
         }
     } catch (const json::parse_error& error) {
@@ -122,53 +110,28 @@ void WorkerRuntime::parse_message(const std::shared_ptr<map_reduce::Connection>&
 }
 
 void WorkerRuntime::handle_assign_task(const std::shared_ptr<map_reduce::Connection>& connection,
-                                       const json& request) {
-    const auto& task_id = read_required_string(request, "task_id");
-    const int attempt = read_integer<int>(request, "attempt", 1);
-    std::cout << "WORKER " << worker_id_ << " RECEIVED TASK " << task_id
-              << " ATTEMPT " << attempt << std::endl;
-    
+                                       const json& message) {
+    AssignTaskRequest request{};
     EnqueueResult result;
     try {
-        const int type = read_integer<int>(request, "task_type");
-        if (type == static_cast<int>(TaskType::Map)) {
-            Task task {
-                task_id,
-                attempt,
-                TaskType::Map,
-                read_required_string(request, "location"),
-                read_integer<int>(request, "partition_count"),
-                std::nullopt,
-                read_integer<std::uintmax_t>(request, "offset"),
-                read_integer<std::uintmax_t>(request, "end_offset"),
-            };
-            result = queue_.enqueue(task);
-        } else if (type == static_cast<int>(TaskType::Reduce)) {
-                Task task{
-                task_id,
-                attempt,
-                TaskType::Reduce,
-                std::nullopt,
-                read_integer<int>(request, "partition_count", 1),
-                read_integer<int>(request, "partition"),
-                std::nullopt,
-                std::nullopt
-            };
-            result = queue_.enqueue(task);
-        } else {
-            throw std::runtime_error("Tasktype " + std::to_string(type) + " is invalid");
-        }
+        message.get_to(request);
+        std::cout << "WORKER " << worker_id_ << " RECEIVED TASK " << request.identity.task_id
+                  << " ATTEMPT " << request.identity.attempt << std::endl;
+        Task task = make_queued_task(request);
+        result = queue_.enqueue(task);
     } catch (const std::exception& error) {
-        std::cerr << "Worker " << worker_id_ << " rejected task " << task_id
-                  << " attempt " << attempt << " (" << error.what() << ")\n";
+        // A rejection can only be matched to a request with a valid task ID and attempt.
+        request.identity = message.get<AssignTaskIdentity>();
+        std::cerr << "Worker " << worker_id_ << " rejected task " << request.identity.task_id
+                  << " attempt " << request.identity.attempt << " (" << error.what() << ")\n";
         result = {EnqueueStatus::UNKNOWN_FAILURE, std::nullopt};
     }
 
     const json response = {
         {"message_type", MessageType::AssignTaskResponse},
         {"worker_id", worker_id_},
-        {"task_id", task_id},
-        {"attempt", attempt},
+        {"task_id", request.identity.task_id},
+        {"attempt", request.identity.attempt},
         {"status", result.status},
         {"stored_attempt", result.attempt ? json(*result.attempt) : json(nullptr)}
     };
