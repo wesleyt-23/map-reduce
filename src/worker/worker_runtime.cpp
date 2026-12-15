@@ -77,13 +77,8 @@ void WorkerRuntime::monitor_socket() {
     io_.run();
 }
 void WorkerRuntime::register_worker() {
-    json json_message = {
-        {"message_type", MessageType::RegisterWorker},
-        {"worker_id", worker_id_},
-        {"capacity", capacity_}
-    };
-    std::string message = json_message.dump();
-    connection_->send(message);
+    const json registration = RegisterWorker{worker_id_, capacity_};
+    connection_->send(registration.dump());
 }
 
 void WorkerRuntime::worker_thread() {

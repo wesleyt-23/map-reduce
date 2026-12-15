@@ -58,7 +58,8 @@ struct AssignTaskResponse  {
 };
 
 struct RegisterWorker {
-    std::string workerId;
+    std::string worker_id;
+    int capacity;
 };
 
 
@@ -76,5 +77,7 @@ MessageType read_message_type(const nlohmann::json& message);
 void from_json(const nlohmann::json& message, AssignTaskIdentity& identity);
 void to_json(nlohmann::json& message, const AssignTaskRequest& request);
 void to_json(nlohmann::json& message, const AssignTaskResponse& response);
+void to_json(nlohmann::json& message, const RegisterWorker& registration);
 void from_json(const nlohmann::json& message, AssignTaskRequest& request);
 void from_json(const nlohmann::json& message, AssignTaskResponse& response);
+void from_json(const nlohmann::json& message, RegisterWorker& registration);

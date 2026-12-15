@@ -257,11 +257,10 @@ void Master::parse_message(const std::shared_ptr<Connection>& connection, std::s
         }
         const MessageType type = j["message_type"];
         if (type == MessageType::RegisterWorker) {
-            const auto& worker_id = j.at("worker_id").get_ref<const std::string&>();
-            const int capacity = j.at("capacity").get<int>();
-            std::cout << "RECEIVED WORKER REGISTER FROM " << j["worker_id"]
-                      << " WITH CAPACITY " << capacity << std::endl;
-            register_worker(worker_id, capacity, connection);
+            const auto registration = j.get<RegisterWorker>();
+            std::cout << "RECEIVED WORKER REGISTER FROM " << registration.worker_id
+                      << " WITH CAPACITY " << registration.capacity << std::endl;
+            register_worker(registration.worker_id, registration.capacity, connection);
         } else if (type == MessageType::AssignTaskResponse) {
             handle_assign_task_response(connection, j);
         }

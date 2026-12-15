@@ -22,13 +22,8 @@ WorkerStub::WorkerStub(std::string& master_host, unsigned short master_port, std
 }
 
 void WorkerStub::register_worker() {
-    json j = {
-        {"message_type", MessageType::RegisterWorker},
-        {"worker_id", worker_id_},
-        {"capacity", capacity_}
-    };
-    std::string message = j.dump();
-    connection_->send(message);
+    const json registration = RegisterWorker{worker_id_, capacity_};
+    connection_->send(registration.dump());
 }
 
 void WorkerStub::parse_message(std::shared_ptr<map_reduce::Connection>& connection, std::string_view& data) {

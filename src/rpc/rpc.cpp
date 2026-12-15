@@ -83,6 +83,14 @@ void to_json(json& message, const AssignTaskResponse& response) {
     }
 }
 
+void to_json(json& message, const RegisterWorker& registration) {
+    message = {
+        {"message_type", MessageType::RegisterWorker},
+        {"worker_id", registration.worker_id},
+        {"capacity", registration.capacity},
+    };
+}
+
 void from_json(const json& message, AssignTaskRequest& request) {
     if (read_message_type(message) != MessageType::AssignTaskRequest) {
         throw std::invalid_argument("Expected an assign task request");
@@ -148,5 +156,16 @@ void from_json(const json& message, AssignTaskResponse& response) {
         message.at("worker_id"),
         status,
         stored_attempt
+    };
+}
+
+void from_json(const json& message, RegisterWorker& registration) {
+    if (read_message_type(message) != MessageType::RegisterWorker) {
+        throw std::invalid_argument("Expected a register worker message");
+    }
+
+    registration = {
+        message.at("worker_id").get<std::string>(),
+        read_integer<int>(message, "capacity"),
     };
 }

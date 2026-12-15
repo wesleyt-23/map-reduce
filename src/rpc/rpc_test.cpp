@@ -153,4 +153,41 @@ TEST(AssignTaskResponseTest, RejectsEncodingInconsistentStoredAttempt) {
     EXPECT_THROW(to_json(encoded, response), std::invalid_argument);
 }
 
+const json registration_message = json::parse(R"({
+    "message_type": 3,
+    "worker_id": "worker-1",
+    "capacity": 0
+})");
+
+TEST(RegisterWorkerTest, ZeroCapacityRoundTripsWithExistingWireFormat) {
+    const auto registration = registration_message.get<RegisterWorker>();
+    EXPECT_EQ(registration.worker_id, "worker-1");
+    EXPECT_EQ(registration.capacity, 0);
+    EXPECT_EQ(json(registration), registration_message);
+}
+
+TEST(RegisterWorkerTest, RejectsMissingOrInvalidCapacity) {
+    auto message = registration_message;
+    const auto overflow = static_cast<std::uintmax_t>(std::numeric_limits<int>::max()) + 1;
+    for (const auto& capacity : {json(-1), json(1.5), json("2"), json(overflow)}) {
+        SCOPED_TRACE(capacity.dump());
+        message["capacity"] = capacity;
+        EXPECT_THROW(message.get<RegisterWorker>(), std::invalid_argument);
+    }
+    message.erase("capacity");
+    EXPECT_THROW(message.get<RegisterWorker>(), json::out_of_range);
+}
+
+TEST(RegisterWorkerTest, RequiresStringWorkerIdAndRegistrationMessageType) {
+    auto message = registration_message;
+    message["worker_id"] = 1;
+    EXPECT_THROW(message.get<RegisterWorker>(), json::type_error);
+    message.erase("worker_id");
+    EXPECT_THROW(message.get<RegisterWorker>(), json::out_of_range);
+
+    message = registration_message;
+    message["message_type"] = 2;
+    EXPECT_THROW(message.get<RegisterWorker>(), std::invalid_argument);
+}
+
 }  // namespace
