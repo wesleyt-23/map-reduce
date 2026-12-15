@@ -24,8 +24,12 @@ using nlohmann::json;
 class MasterStartupTest : public ::testing::Test {
 protected:
     void start_master(const std::string& file_path, std::uintmax_t task_size, int num_partitions) {
-        master_ = std::make_unique<Master>(io_, file_path, task_size, num_partitions, 0);
-        master_->execute("", 0);
+        constexpr int num_worker_processes = 0;
+        constexpr int max_workers_per_task = 1;
+        master_ = std::make_unique<Master>(io_, file_path, task_size, num_partitions,
+                                           boost::filesystem::path{}, 0, num_worker_processes,
+                                           max_workers_per_task);
+        master_->execute();
     }
     const Master& master() {
         return *master_;

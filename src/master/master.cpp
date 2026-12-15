@@ -4,6 +4,7 @@
 #include "src/rpc/rpc.h"
 
 #include <boost/filesystem/operations.hpp>
+#include <boost/system/system_error.hpp>
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
@@ -12,6 +13,8 @@
 #include <iostream>
 #include <stdexcept>
 #include <utility>
+#include <cerrno>
+#include <signal.h>
 
 namespace net = boost::asio;
 namespace bp = boost::process::v2;
@@ -32,22 +35,43 @@ std::string make_attempt_id(const std::string& task_id, int attempt) {
     return task_id + ':' + std::to_string(attempt);
 }
 
+void wait_for_worker_exit(
+    std::shared_ptr<bp::process> child,
+    std::function<void(boost::system::error_code)> on_complete) {
+    child->async_wait(
+        [child, on_complete = std::move(on_complete)](
+            boost::system::error_code ec, int /*exit_code*/) mutable {
+            if (ec == boost::system::errc::interrupted) {
+                wait_for_worker_exit(child, std::move(on_complete));
+                return;
+            }
+
+            on_complete(ec);
+        });
+}
+
 }  // namespace
 
 Master::Master(net::io_context& io, const std::string& input_path,
                std::uintmax_t split_bytes, int num_partitions,
+               boost::filesystem::path worker_binary, int worker_capacity,
                int num_workers, int max_concurrent)
     : io_(io),
       acceptor_(io),
+      worker_binary_(std::move(worker_binary)),
       map_size(split_bytes),
       file_path(input_path),
       file_size_(boost::filesystem::file_size(file_path)),
       num_map_tasks_(count_map_tasks(file_size_, map_size)),
       num_partitions_(num_partitions),
       num_workers_(num_workers),
-      MAX_CONCURRENT_WORKERS (max_concurrent) {
+      MAX_CONCURRENT_WORKERS(max_concurrent),
+      worker_capacity_(worker_capacity) {
     if (num_partitions_ <= 0) {
         throw std::invalid_argument("Partition count must be positive");
+    }
+    if (worker_capacity_ < 0) {
+        throw std::invalid_argument("Worker capacity must be nonnegative");
     }
     create_tasks();
 }
@@ -182,6 +206,20 @@ void Master::handle_task_timeout(const std::string& attempt_id, const std::strin
     }
 }
 
+void Master::async_terminate(std::shared_ptr<boost::process::v2::process> child,
+    std::function<void(boost::system::error_code)> on_complete) {
+        if (::kill(child->id(), SIGKILL) == -1) {
+            const int signal_error = errno;
+            if (signal_error != ESRCH) {
+                on_complete(boost::system::error_code{
+                    signal_error, boost::system::generic_category()
+                });
+                return;
+            }
+        }
+        wait_for_worker_exit(std::move(child), on_complete);
+    }
+
 void Master::handle_disconnect(std::shared_ptr<map_reduce::Connection> connection) {
     auto entry = connections_.find(connection);
     if (entry == connections_.end()) {
@@ -237,10 +275,29 @@ void Master::handle_disconnect(std::shared_ptr<map_reduce::Connection> connectio
                 }
             }
         }
-        byWorkerId_.erase(id);
         ready_workers_.erase(id);
     }
-    connections_.erase(connection);
+    connections_.erase(entry);
+    const auto process = worker_id ? processes_.find(*worker_id) : processes_.end();
+    if (process != processes_.end()) {
+        async_terminate(process->second, [this, worker_id](boost::system::error_code ec) {
+            if (ec) {
+                std::cerr << "Failed to clean up worker " << *worker_id
+                      << " (" << ec.message() << ")\n";
+            } else {
+                try {
+                    processes_.erase(*worker_id);
+                    byWorkerId_.erase(*(worker_id));
+                    launch_worker(*worker_id, worker_binary_, worker_capacity_);
+                } catch (const boost::system::system_error& error) {
+                    std::cerr << "Failed to restart worker " << *worker_id << " from " << worker_binary_
+                            << " (" << error.what() << ")\n";
+                }
+            }
+        });
+    } else if (worker_id) {
+        byWorkerId_.erase(*(worker_id));
+    }
     dispatch_map_tasks();
 }
 
@@ -458,10 +515,7 @@ void Master::begin_accepting() {
     );
 }
 
-void Master::execute(const boost::filesystem::path& worker_binary, int worker_capacity) {
-    if (worker_capacity < 0) {
-        throw std::invalid_argument("Worker capacity must be nonnegative");
-    }
+void Master::execute() {
     if (acceptor_.is_open()) {
         throw std::logic_error("Master has already started");
     }
@@ -469,6 +523,6 @@ void Master::execute(const boost::filesystem::path& worker_binary, int worker_ca
     acceptor_ = tcp::acceptor(io_, tcp::endpoint(tcp::v4(), 0));
     begin_accepting();
     for (int i = 0; i < num_workers_; i++) {
-        launch_worker("worker-" + std::to_string(i), worker_binary, worker_capacity);
+        launch_worker("worker-" + std::to_string(i), worker_binary_, worker_capacity_);
     }
 }

@@ -57,8 +57,9 @@ public:
     };
 
     Master(boost::asio::io_context& io, const std::string& input_path,
-           std::uintmax_t split_bytes, int num_partitions, int num_workers = 2,
-           int max_concurrent = 2);
+           std::uintmax_t split_bytes, int num_partitions,
+           boost::filesystem::path worker_binary, int worker_capacity,
+           int num_workers = 2, int max_concurrent = 2);
 
     std::size_t pending_map_task_count() const noexcept;
     const MapTask* find_map_task(const std::string& task_id) const;
@@ -70,7 +71,7 @@ public:
         std::shared_ptr<map_reduce::Connection> connection);
 
     // Starts the listener and workers. Keep the master alive while running the event loop.
-    void execute(const boost::filesystem::path& worker_binary, int worker_capacity);
+    void execute();
 
 private:
     void create_tasks();
@@ -87,9 +88,12 @@ private:
                                      const nlohmann::json& message);
     void dispatch_map_tasks();
     bool should_assign(const std::string& task_id);
+    void async_terminate(std::shared_ptr<boost::process::v2::process> child,
+        std::function<void(boost::system::error_code)> on_complete);
 
     boost::asio::io_context& io_;
     boost::asio::ip::tcp::acceptor acceptor_;
+    boost::filesystem::path worker_binary_;
     std::uintmax_t map_size;
     std::string file_path;
     const std::uintmax_t file_size_;
@@ -98,6 +102,7 @@ private:
     int num_workers_;
     const int MAX_RETRIES_ = 5;
     const int MAX_CONCURRENT_WORKERS;
+    int worker_capacity_;
 
     std::unordered_map<std::shared_ptr<map_reduce::Connection>, std::optional<std::string>> connections_;
     std::unordered_map<std::string, std::shared_ptr<boost::process::v2::process>> processes_;
