@@ -24,10 +24,18 @@ class Connection;
 
 class Master {
 public:
+    struct TaskState {
+        std::unordered_set<std::string> workers;
+        int failures;
+        int attempt;
+        int assigned;
+    };
+
     struct MapTask {
         std::string task_id;
         std::uintmax_t offset;
-        std::uintmax_t end_offset;  // Exclusive.
+        std::uintmax_t end_offset;
+        TaskState state;
     };
 
     struct WorkerState {
@@ -37,12 +45,24 @@ public:
         std::unordered_map<std::string, int> pending;
         std::unordered_set<std::string> current_work;
         std::vector<std::string> finished;
+        std::unordered_set<std::string> assigned_tasks;
+    };
+
+    struct AttemptState {
+        std::shared_ptr<boost::asio::steady_timer> timer;
+        std::shared_ptr<map_reduce::Connection> connection;
+        int retry;
+        int attempt;
+        std::string worker_id;
     };
 
     Master(boost::asio::io_context& io, const std::string& input_path,
-           std::uintmax_t split_bytes, int num_partitions, int num_workers = 2);
+           std::uintmax_t split_bytes, int num_partitions,
+           boost::filesystem::path worker_binary, int worker_capacity,
+           int num_workers = 2, int max_concurrent = 2);
 
     std::size_t pending_map_task_count() const noexcept;
+    std::size_t failed_map_task_count() const noexcept;
     const MapTask* find_map_task(const std::string& task_id) const;
     const WorkerState* find_worker_state(const std::string& worker_id) const;
     std::uint16_t listening_port() const;
@@ -52,26 +72,29 @@ public:
         std::shared_ptr<map_reduce::Connection> connection);
 
     // Starts the listener and workers. Keep the master alive while running the event loop.
-    void execute(const boost::filesystem::path& worker_binary, int worker_capacity);
+    void execute();
 
 private:
     void create_tasks();
     void parse_message(const std::shared_ptr<map_reduce::Connection>& connection,
                        std::string_view data);
     void assign_task(WorkerState& worker);
-    void assign_task(const std::string& task_id, WorkerState& worker, int attempt);
+    void assign_task(AttemptState& attempt, const std::string& task_id);
     void launch_worker(const std::string& worker_id,
                        const boost::filesystem::path& worker_binary, int worker_capacity);
     void begin_accepting();
-    void handle_task_timeout(const std::string& task_id, const std::string& worker_id, int attempt,
-        const std::shared_ptr<map_reduce::Connection>& connection);
+    void handle_task_timeout(const std::string& attempt_id, const std::string& task_id);
     void handle_disconnect(std::shared_ptr<map_reduce::Connection> connection);
     void handle_assign_task_response(const std::shared_ptr<map_reduce::Connection>& connection,
                                      const nlohmann::json& message);
     void dispatch_map_tasks();
+    bool should_assign(const std::string& task_id);
+    void async_terminate(std::shared_ptr<boost::process::v2::process> child,
+        std::function<void(boost::system::error_code)> on_complete);
 
     boost::asio::io_context& io_;
     boost::asio::ip::tcp::acceptor acceptor_;
+    boost::filesystem::path worker_binary_;
     std::uintmax_t map_size;
     std::string file_path;
     const std::uintmax_t file_size_;
@@ -79,16 +102,17 @@ private:
     int num_partitions_;
     int num_workers_;
     const int MAX_RETRIES_ = 5;
+    const int MAX_CONCURRENT_WORKERS;
+    int worker_capacity_;
 
     std::unordered_map<std::shared_ptr<map_reduce::Connection>, std::optional<std::string>> connections_;
     std::unordered_map<std::string, std::shared_ptr<boost::process::v2::process>> processes_;
     std::unordered_map<std::string, WorkerState> byWorkerId_;
-    std::unordered_map<std::string, std::shared_ptr<boost::asio::steady_timer>> pending_tasks_;
     std::unordered_map<std::string, MapTask> byTaskId_;
     std::deque<std::string> map_tasks_;
-    std::unordered_map<std::string, int> attempts_by_id_;
     std::uintmax_t map_tasks_completed_ = 0;
-    std::unordered_map<std::string, int> task_retries_;
     std::unordered_set<std::string> ready_workers_;
     std::unordered_set<std::string> failed_map_tasks_;
+    std::unordered_map<std::string, AttemptState> attempt_state_;
+    std::unordered_set<std::string> completed_tasks_;
 };

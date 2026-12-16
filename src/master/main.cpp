@@ -26,17 +26,15 @@ int main(int argc, char* argv[]) {
                    "Number of partitions for the output")
         ->required()
         ->check(CLI::PositiveNumber);
-    app.add_option("--num-partitions", num_partitions,
-                   "Number of partitions for the output")
-        ->check(CLI::NonNegativeNumber);
     app.add_option("--worker-capacity", worker_capacity,
                    "Maximum assigned tasks per worker")
         ->check(CLI::NonNegativeNumber)
         ->capture_default_str();
     CLI11_PARSE(app, argc, argv);
     boost::asio::io_context io;
-    Master master(io, file_path, map_size, num_partitions, num_workers);
-    master.execute(binary_path, worker_capacity);
+    Master master(io, file_path, map_size, num_partitions,
+                  boost::filesystem::path(binary_path), worker_capacity, num_workers);
+    master.execute();
     io.run();
     return 1;
 }
