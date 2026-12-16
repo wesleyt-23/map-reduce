@@ -16,7 +16,7 @@
 #include <sstream>
 #include <algorithm>
 
-const std::string TEST_FILE_1 = "data/test-input-1.txt";
+const std::string TEST_FILE_1 = "data/test-input-1.txt"; //1159 bytes
 const std::uintmax_t TEST_FILE_1_SIZE = boost::filesystem::file_size(TEST_FILE_1);
 
 using nlohmann::json;
@@ -37,9 +37,25 @@ protected:
     const WorkerStub& add_worker(std::string& id, int capacity) {
         std::string master_host = boost::asio::ip::address_v4::loopback().to_string();
         workers_.push_back(std::make_unique<WorkerStub>(
-            master_host, master_->listening_port(), id, capacity, io_
+            master_host, master_->listening_port(), id, capacity, /*success_rate=*/1.0, io_
         ));
         return *(workers_.back());
+    }
+    const WorkerStub& add_worker(std::string& id, int capacity, double success_rate) {
+        std::string master_host = boost::asio::ip::address_v4::loopback().to_string();
+        workers_.push_back(std::make_unique<WorkerStub>(
+            master_host, master_->listening_port(), id, capacity, success_rate, io_
+        ));
+        return *(workers_.back());
+    }
+    ::testing::AssertionResult assert_workers_registered() {
+        const auto deadline = std::chrono::steady_clock::now()
+                 + std::chrono::seconds(1);
+        while (!all_workers_registered() && io_.run_one_until(deadline) != 0) {}
+        if (!all_workers_registered()) {
+            return ::testing::AssertionFailure() << " Not all workers registered";
+        }
+        return ::testing::AssertionSuccess();
     }
     ::testing::AssertionResult wait_for_receipts(std::size_t expected) {
         const auto deadline = std::chrono::steady_clock::now()
@@ -49,6 +65,33 @@ protected:
         if (actual != expected) {
             return ::testing::AssertionFailure()
                << "Expected " << expected << " assignment receipts, got " << actual;
+        }
+        return ::testing::AssertionSuccess();
+    }
+    ::testing::AssertionResult wait_for_receipts_or_task_limit(std::size_t expected) {
+        if (!all_workers_registered()) {
+            return ::testing::AssertionFailure()
+                << "Not all workers are registered" << std::endl;
+        }
+        const auto deadline = std::chrono::steady_clock::now()
+                    + std::chrono::seconds(1);
+        while (recieved_count() < expected && io_.run_one_until(deadline) != 0) {}
+        const auto pending_deadline = std::chrono::steady_clock::now()
+                    + std::chrono::seconds(1);
+        while (all_workers_registered() && pending_count() != 0
+               && io_.run_one_until(pending_deadline) != 0) {}
+        if (!all_workers_registered()) {
+            return ::testing::AssertionFailure()
+                << "A worker disconnected while waiting for assignment responses";
+        }
+        const auto actual = recieved_count();
+        if (actual != expected && master_->pending_map_task_count() != 0) {
+            return ::testing::AssertionFailure()
+               << "Expected " << expected << " assignment receipts, got " << actual;
+        }
+        if (pending_count() != 0) {
+            return ::testing::AssertionFailure()
+                << "Some workers still have pending tasks" << std::endl;
         }
         return ::testing::AssertionSuccess();
     }
@@ -73,23 +116,23 @@ protected:
                 continue;
             }
 
-            const std::vector<json> worker_tasks = worker->recieved_assignments();
-            const auto& assigned_list = state->current_work;
-            const std::unordered_set<std::string> assigned(assigned_list.begin(), assigned_list.end());
-            if (assigned.size() != assigned_list.size()) {
-                errors << "Master assigned duplicate work to worker " << id << std::endl;
-            }
-            std::unordered_set<std::string> received;
-            for (const auto& task : worker_tasks) {
-                const auto& task_id = task.at("task_id").get_ref<const std::string&>();
-                if (!received.insert(task_id).second) {
-                    errors << "Duplicate task " << task_id << " on worker " << id << std::endl;
-                }
+            const std::unordered_set<std::string> worker_tasks = worker->recieved_assignments();
+            const auto& assigned = state->current_work;
+            for (const auto& task_id : worker_tasks) {
                 if (!all_worker_tasks.insert(task_id).second) {
                     errors << "Task " << task_id << " already exists" << std::endl;
                 }
+                const auto* task = master_->find_map_task(task_id);
+                if (task == nullptr) {
+                    errors << "Nonexistent task" << task_id << std::endl;
+                    continue;
+                }
+                if (!task->state.workers.count(worker->get_worker_id())) {
+                    errors << "Task " << task_id <<"'s task state does not contain "
+                        << worker->get_worker_id() << std::endl;
+                }
             }
-            if (received != assigned) {
+            if (worker_tasks != assigned) {
                 errors << "Assignment mismatch for worker " << id << std::endl;
             }
         }
@@ -112,6 +155,33 @@ protected:
         }
         return ::testing::AssertionFailure() << details;
     }
+    ::testing::AssertionResult assert_all_workers_full_capacity() {
+        std::ostringstream errors;
+        for (const auto& worker : workers_) {
+            if (worker->capacity() != worker->recieved_assignments().size()) {
+                errors << "Worker " << worker->get_worker_id() << " had capacity "
+                    << worker->capacity() << " but was assigned "
+                    << worker->recieved_assignments().size() << std::endl;
+            }
+        }
+        std::string details = errors.str();
+        if (details.empty()) {
+            return ::testing::AssertionSuccess();
+        }
+        return ::testing::AssertionFailure() << details;
+    }
+    ::testing::AssertionResult assert_pending_task_count(size_t num_tasks) {
+        if (!all_workers_registered()) {
+            return ::testing::AssertionFailure()
+                << "Not all workers are registered" << std::endl;
+        }
+        size_t non_accepted_tasks = master_->failed_map_task_count() + master_->pending_map_task_count();
+        if (num_tasks - accepted_count() != non_accepted_tasks) {
+            return ::testing::AssertionFailure() << "Master tracks " << non_accepted_tasks
+                << " non accepted tasks but the workers track " << num_tasks - accepted_count() << std::endl;
+        }
+        return ::testing::AssertionSuccess();
+    }
 private:
     boost::asio::io_context io_;
     std::unique_ptr<Master> master_;
@@ -124,6 +194,29 @@ private:
         }
         return count;
     };
+    std::size_t pending_count() const {
+        std::size_t count = 0;
+        for (const auto& worker : workers_) {
+            const auto state = master_->find_worker_state(worker->get_worker_id());
+            count += state->pending.size();
+        }
+        return count;
+    }
+    std::size_t accepted_count() const {
+        std::size_t count = 0;
+        for (const auto& worker : workers_) {
+            const auto state = master_->find_worker_state(worker->get_worker_id());
+            count += state->current_work.size();
+        }
+        return count;
+    }
+    bool all_workers_registered() const {
+        for (const auto& worker : workers_) {
+            const auto& state = master_->find_worker_state(worker->get_worker_id());
+            if (state == nullptr) return false;
+        }
+        return true;
+    }
 };
 
 // MASTER STARTUP TESTS
@@ -169,4 +262,70 @@ TEST_F(MasterStartupTest, BasicStartupScarceWork) {
     ASSERT_TRUE(assert_under_assignment_capacity());
     ASSERT_EQ(master().pending_map_task_count(), num_tasks - expected_receipts) << "Expected " << (num_tasks -expected_receipts)
         << "pending tasks but recieved " << master().pending_map_task_count();
+}
+
+TEST_F(MasterStartupTest, BasicStartup50SuccessRate) {
+    std::uintmax_t task_size = 40;
+    start_master(TEST_FILE_1, task_size, 5);
+
+    size_t num_tasks = (TEST_FILE_1_SIZE / task_size) + (TEST_FILE_1_SIZE % task_size != 0);
+    EXPECT_EQ(num_tasks, master().pending_map_task_count());
+    const size_t worker_capacity = 5;
+    const size_t num_workers = 3;
+    for (int i = 0; i < num_workers; i++) {
+        std::string worker_id = "worker-" + std::to_string(i);
+        add_worker(worker_id, worker_capacity, 0.5);
+    }
+    const std::size_t expected_receipts = std::min(num_workers * worker_capacity, num_tasks);
+    ASSERT_TRUE(assert_workers_registered());
+    ASSERT_TRUE(wait_for_receipts_or_task_limit(expected_receipts));
+    ASSERT_TRUE(assert_no_more_receipts());
+    ASSERT_TRUE(assert_assignment_equality());
+    if (master().pending_map_task_count() == 0) {
+        ASSERT_TRUE(assert_under_assignment_capacity());
+    } else {
+        ASSERT_TRUE(assert_all_workers_full_capacity());
+    }
+    ASSERT_TRUE(assert_pending_task_count(num_tasks));
+}
+
+TEST_F(MasterStartupTest, BasicStartup10SuccessRate) {
+    std::uintmax_t task_size = 40;
+    start_master(TEST_FILE_1, task_size, 5);
+
+    size_t num_tasks = (TEST_FILE_1_SIZE / task_size) + (TEST_FILE_1_SIZE % task_size != 0);
+    EXPECT_EQ(num_tasks, master().pending_map_task_count());
+    const size_t worker_capacity = 5;
+    const size_t num_workers = 3;
+    for (int i = 0; i < num_workers; i++) {
+        std::string worker_id = "worker-" + std::to_string(i);
+        add_worker(worker_id, worker_capacity, 0.1);
+    }
+    const std::size_t expected_receipts = std::min(num_workers * worker_capacity, num_tasks);
+    ASSERT_TRUE(assert_workers_registered());
+    ASSERT_TRUE(wait_for_receipts_or_task_limit(expected_receipts));
+    ASSERT_TRUE(assert_no_more_receipts());
+    ASSERT_TRUE(assert_assignment_equality());
+    if (master().pending_map_task_count() == 0) {
+        ASSERT_TRUE(assert_under_assignment_capacity());
+    } else {
+        ASSERT_TRUE(assert_all_workers_full_capacity());
+    }
+    ASSERT_TRUE(assert_pending_task_count(num_tasks));
+}
+
+TEST_F(MasterStartupTest, BasicStartup0SuccessRate) {
+    std::uintmax_t task_size = 600;
+    start_master(TEST_FILE_1, task_size, 5);
+    ASSERT_EQ(master().pending_map_task_count(), 2u);
+    std::string id = "worker";
+    const auto& worker = add_worker(id, 1, 0.0);
+
+    ASSERT_TRUE(assert_workers_registered());
+    ASSERT_TRUE(wait_for_receipts_or_task_limit(1));
+    ASSERT_TRUE(assert_no_more_receipts());
+    ASSERT_TRUE(assert_assignment_equality());
+    EXPECT_TRUE(worker.recieved_assignments().empty());
+    EXPECT_EQ(master().pending_map_task_count(), 0u);
+    EXPECT_EQ(master().failed_map_task_count(), 2u);
 }

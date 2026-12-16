@@ -84,6 +84,10 @@ std::size_t Master::pending_map_task_count() const noexcept {
     return map_tasks_.size();
 }
 
+std::size_t Master::failed_map_task_count() const noexcept {
+    return failed_map_tasks_.size();
+}
+
 const Master::MapTask* Master::find_map_task(const std::string& task_id) const {
     const auto task = byTaskId_.find(task_id);
     return task == byTaskId_.end() ? nullptr : &task->second;
@@ -376,6 +380,7 @@ void Master::handle_assign_task_response(const std::shared_ptr<Connection>& conn
             }
             dispatch_map_tasks();
         } else if (status == AssignTaskStatus::UNKNOWN_FAILURE) {
+            std::cout<< "Assign task for " << task_id << " failed" << std::endl;
             ++task->second.state.failures;
             --task->second.state.assigned;
             if (task->second.state.failures == MAX_CONCURRENT_WORKERS) {

@@ -62,6 +62,7 @@ public:
            int num_workers = 2, int max_concurrent = 2);
 
     std::size_t pending_map_task_count() const noexcept;
+    std::size_t failed_map_task_count() const noexcept;
     const MapTask* find_map_task(const std::string& task_id) const;
     const WorkerState* find_worker_state(const std::string& worker_id) const;
     std::uint16_t listening_port() const;
