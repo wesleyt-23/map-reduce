@@ -44,17 +44,48 @@ protected:
     }
     const WorkerStub& add_worker(std::string& id, int capacity) {
         std::string master_host = boost::asio::ip::address_v4::loopback().to_string();
-        workers_.push_back(std::make_unique<WorkerStub>(
-            master_host, master_->listening_port(), id, capacity, /*success_rate=*/1.0, io_
-        ));
-        return *(workers_.back());
+        std::unique_ptr<WorkerStub> stub = std::make_unique<WorkerStub>(
+            master_host, master_->listening_port(), id, capacity, /*success_rate=*/1.0, io_,
+            WorkerStub::Mode::RESPONDING
+        );
+        workers_[id] = std::move(stub);
+        return *(workers_[id]);
     }
     const WorkerStub& add_worker(std::string& id, int capacity, double success_rate) {
         std::string master_host = boost::asio::ip::address_v4::loopback().to_string();
-        workers_.push_back(std::make_unique<WorkerStub>(
-            master_host, master_->listening_port(), id, capacity, success_rate, io_
-        ));
-        return *(workers_.back());
+        std::unique_ptr<WorkerStub> stub = std::make_unique<WorkerStub>(
+            master_host, master_->listening_port(), id, capacity, success_rate, io_,
+            WorkerStub::Mode::RESPONDING
+        );
+        workers_[id] = std::move(stub);
+        return *(workers_[id]);
+    }
+    const WorkerStub& add_worker(std::string& id, int capacity, WorkerStub::Mode mode) {
+        std::string master_host = boost::asio::ip::address_v4::loopback().to_string();
+        std::unique_ptr<WorkerStub> stub = std::make_unique<WorkerStub>(
+            master_host, master_->listening_port(), id, capacity, /*success_rate=*/1.0, io_, mode
+        );
+        workers_[id] = std::move(stub);
+        return *(workers_[id]);
+    }
+    void disconnect_worker(std::string& id) {
+        auto worker = workers_.find(id);
+        if (worker == workers_.end()) {
+            return;
+        }
+        worker->second->disconnect();
+        workers_.erase(id);
+    }
+    ::testing::AssertionResult assert_worker_disconnected(
+        const std::string& id, std::chrono::seconds timeout = std::chrono::seconds(1)) {
+        const auto deadline = std::chrono::steady_clock::now() + timeout;
+        while (master_->find_worker_state(id) != nullptr
+            && io_.run_one_until(deadline) != 0) {}
+        if (master_->find_worker_state(id) == nullptr) {
+            return ::testing::AssertionSuccess();
+        }
+        return ::testing::AssertionFailure() << "Worker " << id << " was not "
+            << "disconnected" << std::endl;
     }
     ::testing::AssertionResult assert_workers_registered() {
         const auto deadline = std::chrono::steady_clock::now()
@@ -132,8 +163,7 @@ protected:
     ::testing::AssertionResult assert_assignment_equality(int workers_per_task) {
         std::ostringstream errors;
         std::unordered_map<std::string, int> all_worker_tasks;
-        for (const auto& worker : workers_) {
-            const std::string id = worker->get_worker_id();
+        for (const auto& [id, worker] : workers_) {
             const auto* state = master_->find_worker_state(id);
             if (state == nullptr) {
                 errors << "Missing worker " << id << std::endl;
@@ -151,9 +181,9 @@ protected:
                     errors << "Nonexistent task" << task_id << std::endl;
                     continue;
                 }
-                if (!task->state.workers.count(worker->get_worker_id())) {
+                if (!task->state.workers.count(id)) {
                     errors << "Task " << task_id <<"'s task state does not contain "
-                        << worker->get_worker_id() << std::endl;
+                        << id << std::endl;
                 }
             }
             if (worker_tasks != assigned) {
@@ -168,9 +198,9 @@ protected:
     }
     ::testing::AssertionResult assert_under_assignment_capacity() {
         std::ostringstream errors;
-        for (const auto& worker : workers_) {
+        for (const auto& [id, worker] : workers_) {
             if (worker->capacity() < worker->recieved_assignments().size()) {
-                errors << "Worker " << worker->get_worker_id() << " assigned over capacity" << std::endl;
+                errors << "Worker " << id << " assigned over capacity" << std::endl;
             }
         }
         std::string details = errors.str();
@@ -181,9 +211,9 @@ protected:
     }
     ::testing::AssertionResult assert_all_workers_full_capacity() {
         std::ostringstream errors;
-        for (const auto& worker : workers_) {
+        for (const auto& [id, worker] : workers_) {
             if (worker->capacity() != worker->recieved_assignments().size()) {
-                errors << "Worker " << worker->get_worker_id() << " had capacity "
+                errors << "Worker " << id << " had capacity "
                     << worker->capacity() << " but was assigned "
                     << worker->recieved_assignments().size() << std::endl;
             }
@@ -206,21 +236,32 @@ protected:
         }
         return ::testing::AssertionSuccess();
     }
+    ::testing::AssertionResult assert_pending_task_update(size_t expected) {
+        const auto deadline = std::chrono::steady_clock::now()
+                    + std::chrono::seconds(1);
+        while (master_->pending_map_task_count() != expected
+            && io_.run_one_until(deadline) != 0) {}
+        if (master_->pending_map_task_count() != expected) {
+            return ::testing::AssertionFailure() << "Expected pending task count to be " << expected
+                << " but was " << master_->pending_map_task_count() << std::endl;
+        }
+        return ::testing::AssertionSuccess();
+    }
 private:
     boost::asio::io_context io_;
     std::unique_ptr<Master> master_;
-    std::vector<std::unique_ptr<WorkerStub>> workers_;
+    std::unordered_map<std::string, std::unique_ptr<WorkerStub>> workers_;
 
     std::size_t recieved_count() const {
         std::size_t count = 0;
-        for (const auto& worker : workers_) {
+        for (const auto& [id, worker] : workers_) {
             count += worker->recieved_assignments().size();
         }
         return count;
     };
     std::size_t pending_count() const {
         std::size_t count = 0;
-        for (const auto& worker : workers_) {
+        for (const auto& [id, worker] : workers_) {
             const auto state = master_->find_worker_state(worker->get_worker_id());
             count += state->pending.size();
         }
@@ -228,14 +269,14 @@ private:
     }
     std::size_t accepted_count() const {
         std::size_t count = 0;
-        for (const auto& worker : workers_) {
+        for (const auto& [id, worker] : workers_) {
             const auto state = master_->find_worker_state(worker->get_worker_id());
             count += state->current_work.size();
         }
         return count;
     }
     bool all_workers_registered() const {
-        for (const auto& worker : workers_) {
+        for (const auto& [id, worker] : workers_) {
             const auto& state = master_->find_worker_state(worker->get_worker_id());
             if (state == nullptr) return false;
         }
@@ -417,4 +458,62 @@ TEST_F(MasterStartupTest, MultipleWorkerPerTask3) {
     ASSERT_TRUE(assert_assignment_equality(workers_per_task));
     ASSERT_TRUE(assert_under_assignment_capacity());
     ASSERT_EQ(master().pending_map_task_count(), 0u);
+}
+
+TEST_F(MasterStartupTest, DisconectingWorker1) {
+    std::uintmax_t task_size = 1500;
+    start_master(TEST_FILE_1, task_size, 5);
+
+    size_t worker_capacity = 1;
+    std::string worker_id = "worker";
+
+    add_worker(worker_id, worker_capacity);
+    ASSERT_TRUE(assert_workers_registered());
+    ASSERT_TRUE(wait_for_receipts(1));
+    ASSERT_TRUE(assert_no_more_receipts());
+    ASSERT_TRUE(assert_assignment_equality(1));
+    ASSERT_EQ(master().pending_map_task_count(), 0u);
+
+    disconnect_worker(worker_id);
+    ASSERT_TRUE(assert_worker_disconnected(worker_id));
+    ASSERT_TRUE(assert_pending_task_update(1u));
+
+    add_worker(worker_id, worker_capacity);
+    ASSERT_TRUE(assert_workers_registered());
+    ASSERT_TRUE(wait_for_receipts(1));
+    ASSERT_TRUE(assert_no_more_receipts());
+    ASSERT_TRUE(assert_assignment_equality(1));
+    ASSERT_EQ(master().pending_map_task_count(), 0u);
+    EXPECT_EQ(master().failed_map_task_count(), 0u);
+}
+
+TEST_F(MasterStartupTest, NotRespondingWorker) {
+    std::uintmax_t task_size = 600;
+    start_master(TEST_FILE_1, task_size, 5);
+
+    size_t worker_capacity = 1;
+    std::string a = "worker_a";
+    std::string b = "worker_b";
+    std::string c = "worker_c";
+    auto& worker_a = add_worker(a, worker_capacity, WorkerStub::Mode::SILENT);
+    add_worker(b, worker_capacity);
+
+    ASSERT_TRUE(assert_workers_registered());
+    const auto* silent_worker_state = master().find_worker_state(a);
+    ASSERT_NE(silent_worker_state, nullptr);
+    ASSERT_EQ(silent_worker_state->pending.size(), 1u);
+    ASSERT_TRUE(assert_worker_disconnected(a, std::chrono::seconds(10)));
+    const auto worker_a_assignments = worker_a.recieved_assignments();
+    disconnect_worker(a);
+    ASSERT_TRUE(assert_assignment_equality(1));
+    ASSERT_EQ(master().pending_map_task_count(), 1u);
+
+    auto& worker_c = add_worker(c, worker_capacity);
+    ASSERT_TRUE(assert_workers_registered());
+    ASSERT_TRUE(wait_for_receipts(2));
+    ASSERT_TRUE(assert_no_more_receipts());
+    ASSERT_TRUE(assert_assignment_equality(1));
+    ASSERT_EQ(master().pending_map_task_count(), 0u);
+    ASSERT_EQ(worker_a_assignments, worker_c.recieved_assignments());
+    EXPECT_EQ(master().failed_map_task_count(), 0u);
 }

@@ -5,10 +5,12 @@
 #include <random>
 
 WorkerStub::WorkerStub(std::string& master_host, unsigned short master_port, std::string& worker_id,
-                       int capacity, double success_rate, boost::asio::io_context& io)
+                        int capacity, double success_rate, boost::asio::io_context& io,
+                        Mode mode)
     : master_host_(master_host), master_port_(master_port), worker_id_(worker_id),
       capacity_(capacity), assign_success_rate_(success_rate), io_(io),
-      gen_(std::random_device{}()) {
+      gen_(std::random_device{}()),
+      mode_(mode) {
     boost::asio::ip::tcp::resolver resolver(io_);
     boost::asio::ip::tcp::socket socket(io_);
     boost::asio::connect(socket, resolver.resolve(master_host_, std::to_string(master_port_)));
@@ -26,6 +28,10 @@ WorkerStub::WorkerStub(std::string& master_host, unsigned short master_port, std
 void WorkerStub::register_worker() {
     const json registration = RegisterWorker{worker_id_, capacity_};
     connection_->send(registration.dump());
+}
+
+void WorkerStub::disconnect() {
+    connection_->close();
 }
 
 void WorkerStub::parse_message(std::shared_ptr<map_reduce::Connection>& connection, std::string_view& data) {
@@ -53,21 +59,25 @@ void WorkerStub::handle_assign_task(std::shared_ptr<map_reduce::Connection>& con
     const bool accepted = dist_(gen_) < assign_success_rate_;
     if (accepted) {
         recieved_assignments_.insert(request.identity.task_id);
-        const json response = AssignTaskResponse {
-            request.identity,
-            worker_id_,
-            AssignTaskStatus::SUCCESS,
-            std::nullopt
-        };
-        connection->send(response.dump());
+        if (mode_ == Mode::RESPONDING) {
+            const json response = AssignTaskResponse {
+                request.identity,
+                worker_id_,
+                AssignTaskStatus::SUCCESS,
+                std::nullopt
+            };
+            connection->send(response.dump());
+        }
     } else {
-        const json response = AssignTaskResponse {
-            request.identity,
-            worker_id_,
-            AssignTaskStatus::UNKNOWN_FAILURE,
-            std::nullopt
-        };
-        connection->send(response.dump());
+        if (mode_ == Mode::RESPONDING) {
+            const json response = AssignTaskResponse {
+                request.identity,
+                worker_id_,
+                AssignTaskStatus::UNKNOWN_FAILURE,
+                std::nullopt
+            };
+            connection->send(response.dump());
+        }
     }
 }
 
