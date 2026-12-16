@@ -87,6 +87,20 @@ protected:
         return ::testing::AssertionFailure() << "Worker " << id << " was not "
             << "disconnected" << std::endl;
     }
+    ::testing::AssertionResult wait_for_acknowledgment(const std::string& worker_id,
+                                                       const std::string& task_id) {
+        const auto acknowledged = [&] {
+            const auto* state = master_->find_worker_state(worker_id);
+            return state != nullptr && state->current_work.count(task_id) != 0;
+        };
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+        while (!acknowledged() && io_.run_one_until(deadline) != 0) {}
+        if (acknowledged()) {
+            return ::testing::AssertionSuccess();
+        }
+        return ::testing::AssertionFailure() << "Worker " << worker_id
+            << " did not acknowledge " << task_id;
+    }
     ::testing::AssertionResult assert_workers_registered() {
         const auto deadline = std::chrono::steady_clock::now()
                  + std::chrono::seconds(1);
@@ -487,6 +501,50 @@ TEST_F(MasterStartupTest, DisconectingWorker1) {
     EXPECT_EQ(master().failed_map_task_count(), 0u);
 }
 
+TEST_F(MasterStartupTest, DisconectingWorker2) {
+    std::uintmax_t task_size = 1200;
+    start_master(TEST_FILE_1, task_size, 5, 2);
+    ASSERT_EQ(master().pending_map_task_count(), 1u);
+
+    size_t worker_capacity = 1;
+    const std::string task_id = "map_task_0";
+    std::string a = "worker_a";
+    std::string b = "worker_b";
+    std::string c = "worker_c";
+    auto& worker_a = add_worker(a, worker_capacity);
+    add_worker(b, worker_capacity);
+
+    ASSERT_TRUE(assert_workers_registered());
+    ASSERT_TRUE(wait_for_receipts(2));
+    ASSERT_TRUE(assert_assignment_equality(2));
+
+    auto& worker_c = add_worker(c, worker_capacity);
+    ASSERT_TRUE(assert_workers_registered());
+    const auto* standby_worker = master().find_worker_state(c);
+    ASSERT_NE(standby_worker, nullptr);
+    ASSERT_TRUE(standby_worker->pending.empty());
+    ASSERT_TRUE(standby_worker->current_work.empty());
+    ASSERT_EQ(master().pending_map_task_count(), 0u);
+
+    const auto worker_a_assignments = worker_a.recieved_assignments();
+    disconnect_worker(a);
+    ASSERT_TRUE(assert_worker_disconnected(a));
+    const auto* surviving_worker = master().find_worker_state(b);
+    ASSERT_NE(surviving_worker, nullptr);
+    EXPECT_EQ(surviving_worker->current_work.count(task_id), 1u);
+
+    ASSERT_TRUE(wait_for_receipts(2));
+    ASSERT_TRUE(assert_no_more_receipts());
+    ASSERT_TRUE(assert_assignment_equality(2));
+    ASSERT_EQ(master().pending_map_task_count(), 0u);
+    ASSERT_EQ(worker_a_assignments, worker_c.recieved_assignments());
+    const auto* task = master().find_map_task(task_id);
+    ASSERT_NE(task, nullptr);
+    EXPECT_EQ(task->state.workers, (std::unordered_set<std::string>{b, c}));
+    EXPECT_EQ(task->state.assigned, 2);
+    EXPECT_EQ(master().failed_map_task_count(), 0u);
+}
+
 TEST_F(MasterStartupTest, NotRespondingWorker) {
     std::uintmax_t task_size = 600;
     start_master(TEST_FILE_1, task_size, 5);
@@ -515,5 +573,50 @@ TEST_F(MasterStartupTest, NotRespondingWorker) {
     ASSERT_TRUE(assert_assignment_equality(1));
     ASSERT_EQ(master().pending_map_task_count(), 0u);
     ASSERT_EQ(worker_a_assignments, worker_c.recieved_assignments());
+    EXPECT_EQ(master().failed_map_task_count(), 0u);
+}
+
+TEST_F(MasterStartupTest, NotRespondingWorker2) {
+    std::uintmax_t task_size = 1200;
+    start_master(TEST_FILE_1, task_size, 5, 2);
+    ASSERT_EQ(master().pending_map_task_count(), 1u);
+
+    size_t worker_capacity = 1;
+    const std::string task_id = "map_task_0";
+    std::string a = "worker_a";
+    std::string b = "worker_b";
+    std::string c = "worker_c";
+    auto& worker_a = add_worker(a, worker_capacity, WorkerStub::Mode::SILENT);
+    add_worker(b, worker_capacity);
+
+    ASSERT_TRUE(assert_workers_registered());
+    ASSERT_TRUE(wait_for_acknowledgment(b, task_id));
+
+    auto& worker_c = add_worker(c, worker_capacity);
+    ASSERT_TRUE(assert_workers_registered());
+    const auto* silent_worker_state = master().find_worker_state(a);
+    const auto* standby_worker = master().find_worker_state(c);
+    ASSERT_NE(silent_worker_state, nullptr);
+    ASSERT_EQ(silent_worker_state->pending.count(task_id), 1u);
+    ASSERT_NE(standby_worker, nullptr);
+    ASSERT_TRUE(standby_worker->pending.empty());
+    ASSERT_TRUE(standby_worker->current_work.empty());
+
+    ASSERT_TRUE(assert_worker_disconnected(a, std::chrono::seconds(10)));
+    const auto* surviving_worker = master().find_worker_state(b);
+    ASSERT_NE(surviving_worker, nullptr);
+    EXPECT_EQ(surviving_worker->current_work.count(task_id), 1u);
+    const auto worker_a_assignments = worker_a.recieved_assignments();
+    disconnect_worker(a);
+
+    ASSERT_TRUE(wait_for_receipts(2));
+    ASSERT_TRUE(assert_no_more_receipts());
+    ASSERT_TRUE(assert_assignment_equality(2));
+    ASSERT_EQ(master().pending_map_task_count(), 0u);
+    ASSERT_EQ(worker_a_assignments, worker_c.recieved_assignments());
+    const auto* task = master().find_map_task(task_id);
+    ASSERT_NE(task, nullptr);
+    EXPECT_EQ(task->state.workers, (std::unordered_set<std::string>{b, c}));
+    EXPECT_EQ(task->state.assigned, 2);
     EXPECT_EQ(master().failed_map_task_count(), 0u);
 }
