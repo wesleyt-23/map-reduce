@@ -16,17 +16,15 @@ const json map_message = json::parse(R"({
     "task_type": 0,
     "task_id": "map_task_0",
     "attempt": 1,
-    "partition_count": 4,
     "location": "input.txt",
     "offset": 0,
     "end_offset": 100
 })");
 
-TEST(AssignTaskRequestTest, MapUsesExistingWireFormat) {
+TEST(AssignTaskRequestTest, MapRoundTripsWithoutPartitionCount) {
     const auto request = map_message.get<AssignTaskRequest>();
     EXPECT_EQ(request.identity.task_id, "map_task_0");
     EXPECT_EQ(request.identity.attempt, 1);
-    EXPECT_EQ(request.partition_count, 4);
     const auto* map = std::get_if<MapAssignment>(&request.assignment);
     ASSERT_NE(map, nullptr);
     EXPECT_EQ(map->location, "input.txt");
@@ -35,38 +33,32 @@ TEST(AssignTaskRequestTest, MapUsesExistingWireFormat) {
     EXPECT_EQ(json(request), map_message);
 }
 
-TEST(AssignTaskRequestTest, ReduceUsesExistingWireFormat) {
+TEST(AssignTaskRequestTest, ReduceRoundTripsWithoutPartitionCount) {
     const auto message = json::parse(R"({
         "message_type": 1,
         "task_type": 1,
         "task_id": "reduce_task_2",
         "attempt": 3,
-        "partition_count": 4,
         "partition": 2
     })");
     const auto request = message.get<AssignTaskRequest>();
     EXPECT_EQ(request.identity.task_id, "reduce_task_2");
     EXPECT_EQ(request.identity.attempt, 3);
-    EXPECT_EQ(request.partition_count, 4);
     const auto* reduce = std::get_if<ReduceAssignment>(&request.assignment);
     ASSERT_NE(reduce, nullptr);
     EXPECT_EQ(reduce->partition, 2);
     EXPECT_EQ(json(request), message);
-
-    auto invalid = message;
-    invalid["partition_count"] = 0;
-    EXPECT_THROW(invalid.get<AssignTaskRequest>(), std::invalid_argument);
 }
 
 TEST(AssignTaskRequestTest, RejectsInvalidPayloadWithReadableIdentity) {
     auto message = map_message;
-    message["partition_count"] = "4";
+    message["offset"] = "4";
     EXPECT_THROW(message.get<AssignTaskRequest>(), std::invalid_argument);
-    message["partition_count"] = 4.0;
+    message["offset"] = 4.0;
     EXPECT_THROW(message.get<AssignTaskRequest>(), std::invalid_argument);
-    message["partition_count"] = static_cast<std::uintmax_t>(std::numeric_limits<int>::max()) + 1;
+    message["offset"] = -1;
     EXPECT_THROW(message.get<AssignTaskRequest>(), std::invalid_argument);
-    message.erase("partition_count");
+    message.erase("offset");
     EXPECT_THROW(message.get<AssignTaskRequest>(), json::out_of_range);
 
     const auto identity = message.get<AssignTaskIdentity>();

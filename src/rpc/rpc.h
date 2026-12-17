@@ -39,7 +39,6 @@ struct AssignTaskIdentity {
 
 struct AssignTaskRequest {
     AssignTaskIdentity identity;
-    int partition_count;
     std::variant<MapAssignment, ReduceAssignment> assignment;
 };
 

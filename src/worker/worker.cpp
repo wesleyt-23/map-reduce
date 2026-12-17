@@ -18,6 +18,7 @@ int main(int argc, char* argv[]) {
     unsigned short master_port = 0;
     std::string worker_id;
     int capacity = 10;
+    int num_partitions;
 
     app.add_option("--master-host", master_host, "Master hostname or IP address")
         ->required();
@@ -28,10 +29,13 @@ int main(int argc, char* argv[]) {
     app.add_option("--capacity", capacity, "Maximum assigned tasks")
         ->check(CLI::NonNegativeNumber)
         ->capture_default_str();
+    app.add_option("--num-partitions", num_partitions, "Number of reduce task partitions")
+        ->required()
+        ->check(CLI::PositiveNumber);
     CLI11_PARSE(app, argc, argv);
 
     WorkerRuntime runtime(map, reduce, std::move(master_host), master_port,
-                          std::move(worker_id), capacity);
+                          std::move(worker_id), capacity, num_partitions);
     runtime.run();
     return 0;
 }

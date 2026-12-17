@@ -48,7 +48,6 @@ void to_json(json& message, const AssignTaskRequest& request) {
         {"message_type", MessageType::AssignTaskRequest},
         {"task_id", request.identity.task_id},
         {"attempt", request.identity.attempt},
-        {"partition_count", request.partition_count},
     };
 
     if (const auto* map = std::get_if<MapAssignment>(&request.assignment)) {
@@ -103,7 +102,6 @@ void from_json(const json& message, AssignTaskRequest& request) {
         const auto& location = read_required_string(message, "location");
         request = {
             std::move(identity),
-            read_integer<int>(message, "partition_count"),
             MapAssignment{
                 location,
                 read_integer<std::uintmax_t>(message, "offset"),
@@ -115,7 +113,6 @@ void from_json(const json& message, AssignTaskRequest& request) {
     case TaskType::Reduce:
         request = {
             std::move(identity),
-            read_integer<int>(message, "partition_count", 1),
             ReduceAssignment{read_integer<int>(message, "partition")},
         };
         return;

@@ -29,7 +29,8 @@ using ReduceFunction = std::function<void(
 class WorkerRuntime {
 public:
     WorkerRuntime(MapFunction map, ReduceFunction reduce, std::string master_host,
-                  unsigned short master_port, std::string worker_id, int capacity);
+                  unsigned short master_port, std::string worker_id, int capacity,
+                  int num_partitions);
     void run();
 
 private:
@@ -39,6 +40,7 @@ private:
     const unsigned short master_port_;
     const std::string worker_id_;
     const int capacity_;
+    const int num_partitions_;
     boost::asio::io_context io_;
     std::shared_ptr<map_reduce::Connection> connection_;
     std::vector<std::thread> workers_;

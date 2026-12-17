@@ -422,7 +422,6 @@ void Master::assign_task(AttemptState& attempt, const std::string& task_id) {
     const MapTask& task = byTaskId_.at(task_id);
     const json request = AssignTaskRequest{
         {task.task_id, attempt.attempt},
-        num_partitions_,
         MapAssignment{file_path, task.offset, task.end_offset},
     };
     const auto attempt_id = make_attempt_id(task_id, attempt.attempt);
@@ -483,11 +482,13 @@ void Master::launch_worker(const std::string& worker_id,
     const auto port = acceptor_.local_endpoint().port();
     const std::string port_text = std::to_string(port);
     const std::string capacity_text = std::to_string(worker_capacity);
+    const std::string partitions_text = std::to_string(num_partitions_);
     std::initializer_list<bp::basic_string_view<char>> args = {
         "--master-host", "127.0.0.1",
         "--master-port", port_text,
         "--worker-id", worker_id,
         "--capacity", capacity_text,
+        "--num-partitions", partitions_text,
     };
 
     auto process = std::make_shared<bp::process>(io_.get_executor(), worker_binary, args);

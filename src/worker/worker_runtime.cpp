@@ -19,33 +19,39 @@ using nlohmann::json;
 
 namespace {
 
-Task make_queued_task(const AssignTaskRequest& request) {
+Task make_queued_task(const AssignTaskRequest& request, int num_partitions) {
     const auto& [task_id, attempt] = request.identity;
     if (const auto* map = std::get_if<MapAssignment>(&request.assignment)) {
         return {
-            task_id, attempt, TaskType::Map, map->location, request.partition_count,
+            task_id, attempt, TaskType::Map, map->location,
             std::nullopt, map->offset, map->end_offset,
         };
     }
-    return {
-        task_id, attempt, TaskType::Reduce, std::nullopt, request.partition_count,
-        std::get<ReduceAssignment>(request.assignment).partition, std::nullopt, std::nullopt,
-    };
+    const int partition = std::get<ReduceAssignment>(request.assignment).partition;
+    if (partition >= num_partitions) {
+        throw std::invalid_argument("Reduce partition is outside the configured range");
+    }
+    return {task_id, attempt, TaskType::Reduce, std::nullopt, partition, std::nullopt, std::nullopt};
 }
 
 }  // namespace
 
 WorkerRuntime::WorkerRuntime(MapFunction map, ReduceFunction reduce, std::string master_host,
-                             unsigned short master_port, std::string worker_id, int capacity)
+                             unsigned short master_port, std::string worker_id, int capacity,
+                             int num_partitions)
     : map_(std::move(map)),
       reduce_(std::move(reduce)),
       master_host_(std::move(master_host)),
       master_port_(master_port),
       worker_id_(std::move(worker_id)),
       capacity_(capacity),
+      num_partitions_(num_partitions),
       queue_(capacity_) {
     if (capacity_ < 0) {
         throw std::invalid_argument("Worker capacity must be nonnegative");
+    }
+    if (num_partitions_ <= 0) {
+        throw std::invalid_argument("Partition count must be positive");
     }
 }
 
@@ -112,7 +118,7 @@ void WorkerRuntime::handle_assign_task(const std::shared_ptr<map_reduce::Connect
         message.get_to(request);
         std::cout << "WORKER " << worker_id_ << " RECEIVED TASK " << request.identity.task_id
                   << " ATTEMPT " << request.identity.attempt << std::endl;
-        Task task = make_queued_task(request);
+        Task task = make_queued_task(request, num_partitions_);
         result = queue_.enqueue(task);
     } catch (const std::exception& error) {
         // A rejection can only be matched to a request with a valid task ID and attempt.

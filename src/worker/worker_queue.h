@@ -15,7 +15,6 @@ struct Task {
     int attempt;
     TaskType type;
     std::optional<std::string> location;
-    int reduce_partition_count;
     std::optional<int> reduce_partition;
     std::optional<std::uintmax_t> offset = 0;
     std::optional<std::uintmax_t> end_offset = 0;
