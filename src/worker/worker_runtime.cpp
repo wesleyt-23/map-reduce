@@ -36,9 +36,10 @@ Task make_queued_task(const AssignTaskRequest& request, int num_partitions) {
 
 }  // namespace
 
+
 WorkerRuntime::WorkerRuntime(MapFunction map, ReduceFunction reduce, std::string master_host,
                              unsigned short master_port, std::string worker_id, int capacity,
-                             int num_partitions)
+                             int num_partitions, std::size_t buffer_threshold)
     : map_(std::move(map)),
       reduce_(std::move(reduce)),
       master_host_(std::move(master_host)),
@@ -46,7 +47,8 @@ WorkerRuntime::WorkerRuntime(MapFunction map, ReduceFunction reduce, std::string
       worker_id_(std::move(worker_id)),
       capacity_(capacity),
       num_partitions_(num_partitions),
-      queue_(capacity_) {
+      queue_(capacity_),
+      buffer_threshold_(buffer_threshold) {
     if (capacity_ < 0) {
         throw std::invalid_argument("Worker capacity must be nonnegative");
     }

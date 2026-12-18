@@ -6,7 +6,7 @@
 #include <string_view>
 #include <utility>
 
-void map(std::string_view input, int partitions) {
+void map(std::string record, const Emit& emit) {
 }
 
 void reduce(int partition, std::string_view intermediate) {

@@ -16,9 +16,14 @@ namespace map_reduce {
 class Connection;
 }
 
+using Emit = std::function<void(
+    std::string_view key,
+    std::string_view value
+)>;
+
 using MapFunction = std::function<void(
-    std::string input_location,
-    int reduce_partition_count
+    std::string record,
+    const Emit& emit
 )>;
 
 using ReduceFunction = std::function<void(
@@ -30,7 +35,7 @@ class WorkerRuntime {
 public:
     WorkerRuntime(MapFunction map, ReduceFunction reduce, std::string master_host,
                   unsigned short master_port, std::string worker_id, int capacity,
-                  int num_partitions);
+                  int num_partitions, size_t buffer_threshold = 10000u);
     void run();
 
 private:
@@ -46,6 +51,7 @@ private:
     std::vector<std::thread> workers_;
     std::thread socket_thread_;
     WorkerQueue queue_;
+    std::size_t buffer_threshold_;
 
     void register_worker();
     void monitor_socket();

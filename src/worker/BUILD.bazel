@@ -22,7 +22,20 @@ cc_library(
         "//src/rpc:rpc",
         "@boost.asio//:boost.asio",
         "@nlohmann_json//:json",
-        ":worker_queue"
+        ":worker_queue",
+        ":map_task_writer",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "map_task_writer",
+    hdrs = ["map_task_writer.h"],
+    srcs = ["map_task_writer.cpp"],
+    copts = ["-std=c++17"],
+    deps = [
+        ":worker_queue",
+        "@boost.filesystem//:boost.filesystem",
     ],
     visibility = ["//visibility:public"],
 )
