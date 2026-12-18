@@ -26,24 +26,29 @@ MapTaskWriter::MapTaskWriter(int partitions, std::size_t buffer_threshold,
 }
 
 bool MapTaskWriter::publish() {
-    flush();
-    const auto final_path = dir_path_.parent_path() / task_.task_id;
+    try {
+        flush();
+        const auto final_path = dir_path_.parent_path() / task_.task_id;
 
-    boost::system::error_code ec;
-    boost::filesystem::rename(dir_path_, final_path, ec);
+        boost::system::error_code ec;
+        boost::filesystem::rename(dir_path_, final_path, ec);
 
-    if (!ec) {
-        return true;
-    }
+        if (!ec) {
+            return true;
+        }
 
-    if (ec == boost::system::errc::directory_not_empty ||
-        ec == boost::system::errc::file_exists) {
+        if (ec == boost::system::errc::directory_not_empty ||
+            ec == boost::system::errc::file_exists) {
+            cancel();
+            return false;
+        }
+        throw boost::filesystem::filesystem_error(
+            "Failed to publish map task", dir_path_, final_path, ec
+        );
+    } catch (...) {
         cancel();
-        return false;
+        throw;
     }
-    throw boost::filesystem::filesystem_error(
-        "Failed to publish map task", dir_path_, final_path, ec
-    );
 }
 
 void MapTaskWriter::cancel() {

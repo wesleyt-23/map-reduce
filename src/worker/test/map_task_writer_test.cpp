@@ -268,7 +268,6 @@ TEST_F(MapTaskWriterTest, FailedFlushCannotPublishPartialOutput) {
 
     EXPECT_THROW(writer.publish(), std::ios_base::failure);
     EXPECT_FALSE(fs::exists(published_directory()));
-    writer.cancel();
     EXPECT_FALSE(fs::exists(attempt));
 }
 
@@ -284,7 +283,7 @@ TEST_F(MapTaskWriterTest, PublishReportsUnexpectedRenameFailure) {
 
     EXPECT_THROW(writer.publish(), fs::filesystem_error);
     EXPECT_EQ(read_file(final_path), "existing file");
-    EXPECT_TRUE(fs::is_directory(attempt));
+    EXPECT_FALSE(fs::exists(attempt));
 }
 
 }  // namespace
