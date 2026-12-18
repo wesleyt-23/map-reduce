@@ -1,5 +1,6 @@
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
 
 cc_binary(
     name = "worker",
@@ -38,6 +39,19 @@ cc_library(
         "@boost.filesystem//:boost.filesystem",
     ],
     visibility = ["//visibility:public"],
+)
+
+cc_test(
+    name = "map_task_writer_test",
+    size = "small",
+    srcs = ["test/map_task_writer_test.cpp"],
+    copts = ["-std=c++17"],
+    deps = [
+        ":map_task_writer",
+        "@boost.filesystem//:boost.filesystem",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+    ],
 )
 
 cc_library(

@@ -7,11 +7,11 @@ MapTaskWriter::MapTaskWriter(int partitions, std::size_t buffer_threshold,
                              num_partitions_(partitions),
                              buffer_threshold_(buffer_threshold),
                              task_(task),
-                             buffers_(std::vector<MapPartition>(num_partitions_)),
                              dir_path_(dir_path) {
     if (num_partitions_ <= 0) {
         throw std::invalid_argument("Number of partitions must be positive");
     }
+    buffers_.resize(num_partitions_);
     if (!boost::filesystem::create_directories(dir_path_)) {
         throw std::runtime_error("Attempt directory already exists");
     }
