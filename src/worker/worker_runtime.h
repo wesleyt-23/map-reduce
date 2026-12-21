@@ -1,9 +1,12 @@
 #pragma once
 
 #include "src/worker/worker_queue.h"
+#include "src/worker/map_task_writer.h"
 
 #include <boost/asio/io_context.hpp>
 #include <nlohmann/json_fwd.hpp>
+#include <boost/filesystem/fstream.hpp>
+#include <boost/filesystem/path.hpp>
 
 #include <functional>
 #include <memory>
@@ -22,7 +25,8 @@ using Emit = std::function<void(
 )>;
 
 using MapFunction = std::function<void(
-    std::string record,
+    std::string document,
+    std::string contents,
     const Emit& emit
 )>;
 
@@ -59,4 +63,5 @@ private:
     void parse_message(const std::shared_ptr<map_reduce::Connection>& connection, std::string_view data);
     void handle_assign_task(const std::shared_ptr<map_reduce::Connection>& connection,
                             const nlohmann::json& message);
+    bool execute_map_task(Task& task);
 };

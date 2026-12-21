@@ -25,6 +25,7 @@ cc_library(
         "@nlohmann_json//:json",
         ":worker_queue",
         ":map_task_writer",
+        "@boost.filesystem//:boost.filesystem",
     ],
     visibility = ["//visibility:public"],
 )

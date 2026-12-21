@@ -5,12 +5,15 @@
 
 #include <boost/asio/connect.hpp>
 #include <boost/asio/ip/tcp.hpp>
+#include <boost/filesystem/operations.hpp>
 #include <nlohmann/json.hpp>
 
 #include <exception>
 #include <iostream>
 #include <optional>
 #include <stdexcept>
+#include <fstream>
+#include <limits>
 #include <utility>
 
 namespace net = boost::asio;
@@ -93,11 +96,75 @@ void WorkerRuntime::worker_thread() {
     while (true) {
         try {
             Task nextTask = queue_.poll();
+            if (nextTask.type == TaskType::Map) {
+                execute_map_task(nextTask);
+            }
         } catch (std::exception& error) {
             std::cerr << error.what() << std::endl;
         }
     }
 }
+
+bool WorkerRuntime::execute_map_task(Task& task) {
+    if (!task.location.has_value()) {
+        throw std::runtime_error("Task " + task.task_id + " failed to execute because no location was specified");
+    }
+    if (!task.offset.has_value()) {
+        throw std::runtime_error("Task " + task.task_id + " failed to execute because no offset was specified");
+    }
+    if (!task.end_offset.has_value()) {
+        throw std::runtime_error("Task " + task.task_id + " failed to execute because no end offset was specified");
+    }
+    if (*task.offset > *task.end_offset) {
+        throw std::runtime_error("Task " + task.task_id + " failed to execute because end offset is less than offset");
+    }
+    std::ifstream input(*(task.location), std::ios::binary);
+
+    if (!input.is_open()) {
+        throw std::runtime_error(
+            "Failed to open input file " + *task.location
+        );
+    }
+    if (*task.end_offset > boost::filesystem::file_size(*task.location)) {
+        throw std::runtime_error("Task " + task.task_id + " does not fit in the file size constraints");
+    }
+    if (*task.offset > 0) {
+        input.seekg(*(task.offset) - 1, std::ios::beg);
+        input.ignore(std::numeric_limits<std::streamsize>::max(), '\n');
+    }
+    if (input.bad() ||(input.fail() &&!input.eof())) {
+        throw std::runtime_error("Error reading input file");
+    }
+    std::string attempt_dir = task.task_id + ":" + std::to_string(task.attempt);
+    MapTaskWriter writer(num_partitions_, buffer_threshold_, task, attempt_dir);
+    const Emit emit = [&writer] (std::string_view key, std::string_view value) {
+        writer.emit(key, value);
+    };
+
+    std::string record;
+    std::streampos pos;
+    try {
+        while (input.good() && (pos = input.tellg()) != -1
+            && static_cast<std::uintmax_t>(pos) < *task.end_offset) {
+            if (!std::getline(input, record)) {
+                if (input.bad() || !input.eof()) {
+                    throw std::runtime_error("Failed to read input file");
+                }
+                break;
+            }
+            map_(*(task.location), record, emit);
+        }
+        if (pos == -1) {
+            throw std:: runtime_error("Failed to read input file");
+        }
+    } catch (...) {
+        writer.cancel();
+        throw;
+    }
+    
+    return writer.publish();
+}
+
 void WorkerRuntime::parse_message(const std::shared_ptr<map_reduce::Connection>& connection,
                                   std::string_view data) {
     try {
