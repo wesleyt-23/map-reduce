@@ -66,6 +66,7 @@ public:
     const MapTask* find_map_task(const std::string& task_id) const;
     const WorkerState* find_worker_state(const std::string& worker_id) const;
     std::uint16_t listening_port() const;
+    const boost::filesystem::path& output_root() const noexcept;
 
     // Dispatches ready tasks immediately through the registered connection.
     bool register_worker(const std::string& worker_id, int capacity,
@@ -95,6 +96,7 @@ private:
     boost::asio::io_context& io_;
     boost::asio::ip::tcp::acceptor acceptor_;
     boost::filesystem::path worker_binary_;
+    boost::filesystem::path output_root_;
     std::uintmax_t map_size;
     std::string file_path;
     const std::uintmax_t file_size_;

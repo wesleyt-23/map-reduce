@@ -18,11 +18,21 @@
 
 namespace net = boost::asio;
 namespace bp = boost::process::v2;
+namespace fs = boost::filesystem;
 using map_reduce::Connection;
 using net::ip::tcp;
 using nlohmann::json;
 
 namespace {
+
+fs::path create_output_root() {
+    const auto base = fs::absolute(fs::temp_directory_path());
+    fs::path root;
+    do {
+        root = base / fs::unique_path("map-reduce-%%%%-%%%%-%%%%-%%%%");
+    } while (!fs::create_directory(root));
+    return root;
+}
 
 std::uintmax_t count_map_tasks(std::uintmax_t file_size, std::uintmax_t split_bytes) {
     if (split_bytes == 0) {
@@ -78,6 +88,10 @@ Master::Master(net::io_context& io, const std::string& input_path,
 
 uint16_t Master::listening_port() const {
     return acceptor_.local_endpoint().port();
+}
+
+const fs::path& Master::output_root() const noexcept {
+    return output_root_;
 }
 
 std::size_t Master::pending_map_task_count() const noexcept {
@@ -483,12 +497,14 @@ void Master::launch_worker(const std::string& worker_id,
     const std::string port_text = std::to_string(port);
     const std::string capacity_text = std::to_string(worker_capacity);
     const std::string partitions_text = std::to_string(num_partitions_);
+    const std::string output_root_text = output_root_.string();
     std::initializer_list<bp::basic_string_view<char>> args = {
         "--master-host", "127.0.0.1",
         "--master-port", port_text,
         "--worker-id", worker_id,
         "--capacity", capacity_text,
         "--num-partitions", partitions_text,
+        "--output-root", output_root_text,
     };
 
     auto process = std::make_shared<bp::process>(io_.get_executor(), worker_binary, args);
@@ -526,7 +542,9 @@ void Master::execute() {
         throw std::logic_error("Master has already started");
     }
 
-    acceptor_ = tcp::acceptor(io_, tcp::endpoint(tcp::v4(), 0));
+    tcp::acceptor listener(io_, tcp::endpoint(tcp::v4(), 0));
+    output_root_ = create_output_root();
+    acceptor_ = std::move(listener);
     begin_accepting();
     for (int i = 0; i < num_workers_; i++) {
         launch_worker("worker-" + std::to_string(i), worker_binary_, worker_capacity_);

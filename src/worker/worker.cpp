@@ -19,6 +19,7 @@ int main(int argc, char* argv[]) {
     std::string worker_id;
     int capacity = 10;
     int num_partitions;
+    std::string output_root;
 
     app.add_option("--master-host", master_host, "Master hostname or IP address")
         ->required();
@@ -32,10 +33,13 @@ int main(int argc, char* argv[]) {
     app.add_option("--num-partitions", num_partitions, "Number of reduce task partitions")
         ->required()
         ->check(CLI::PositiveNumber);
+    app.add_option("--output-root", output_root, "Shared output directory for this job")
+        ->required()
+        ->check(CLI::ExistingDirectory);
     CLI11_PARSE(app, argc, argv);
 
     WorkerRuntime runtime(map, reduce, std::move(master_host), master_port,
-                          std::move(worker_id), capacity, num_partitions);
+                          std::move(worker_id), capacity, num_partitions, output_root);
     runtime.run();
     return 0;
 }

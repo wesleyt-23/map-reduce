@@ -42,7 +42,8 @@ Task make_queued_task(const AssignTaskRequest& request, int num_partitions) {
 
 WorkerRuntime::WorkerRuntime(MapFunction map, ReduceFunction reduce, std::string master_host,
                              unsigned short master_port, std::string worker_id, int capacity,
-                             int num_partitions, std::size_t buffer_threshold)
+                             int num_partitions, boost::filesystem::path output_root,
+                             std::size_t buffer_threshold)
     : map_(std::move(map)),
       reduce_(std::move(reduce)),
       master_host_(std::move(master_host)),
@@ -50,6 +51,7 @@ WorkerRuntime::WorkerRuntime(MapFunction map, ReduceFunction reduce, std::string
       worker_id_(std::move(worker_id)),
       capacity_(capacity),
       num_partitions_(num_partitions),
+      output_root_(std::move(output_root)),
       queue_(capacity_),
       buffer_threshold_(buffer_threshold) {
     if (capacity_ < 0) {
@@ -57,6 +59,9 @@ WorkerRuntime::WorkerRuntime(MapFunction map, ReduceFunction reduce, std::string
     }
     if (num_partitions_ <= 0) {
         throw std::invalid_argument("Partition count must be positive");
+    }
+    if (output_root_.empty()) {
+        throw std::invalid_argument("Output root must not be empty");
     }
 }
 
@@ -106,6 +111,11 @@ void WorkerRuntime::worker_thread() {
 }
 
 bool WorkerRuntime::execute_map_task(Task& task) {
+    if (task.task_id.empty() || task.task_id == "." || task.task_id == ".." ||
+        task.task_id.find_first_of("/\\") != std::string::npos ||
+        task.task_id.find('\0') != std::string::npos) {
+        throw std::invalid_argument("Map task ID must be a single directory name");
+    }
     if (!task.location.has_value()) {
         throw std::runtime_error("Task " + task.task_id + " failed to execute because no location was specified");
     }
@@ -135,7 +145,8 @@ bool WorkerRuntime::execute_map_task(Task& task) {
     if (input.bad() ||(input.fail() &&!input.eof())) {
         throw std::runtime_error("Error reading input file");
     }
-    std::string attempt_dir = task.task_id + ":" + std::to_string(task.attempt);
+    const auto attempt_name = task.task_id + ":" + std::to_string(task.attempt);
+    std::string attempt_dir = (output_root_ / attempt_name).string();
     MapTaskWriter writer(num_partitions_, buffer_threshold_, task, attempt_dir);
     const Emit emit = [&writer] (std::string_view key, std::string_view value) {
         writer.emit(key, value);

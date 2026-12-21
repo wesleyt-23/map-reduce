@@ -23,6 +23,14 @@ using nlohmann::json;
 
 class MasterStartupTest : public ::testing::Test {
 protected:
+    void TearDown() override {
+        if (master_ && !master_->output_root().empty()) {
+            boost::system::error_code ec;
+            boost::filesystem::remove(master_->output_root(), ec);
+            EXPECT_FALSE(ec) << ec.message();
+        }
+    }
+
     void start_master(const std::string& file_path, std::uintmax_t task_size, int num_partitions) {
         constexpr int num_worker_processes = 0;
         constexpr int max_workers_per_task = 1;
@@ -299,6 +307,20 @@ private:
 };
 
 // MASTER STARTUP TESTS
+TEST_F(MasterStartupTest, EachJobCreatesItsOwnOutputDirectory) {
+    start_master(TEST_FILE_1, 40, 5);
+    const auto& first_root = master().output_root();
+    EXPECT_TRUE(first_root.is_absolute());
+    EXPECT_TRUE(boost::filesystem::is_directory(first_root));
+
+    boost::asio::io_context io;
+    Master second(io, TEST_FILE_1, 40, 5, {}, 0, 0);
+    second.execute();
+    EXPECT_NE(first_root, second.output_root());
+    EXPECT_TRUE(boost::filesystem::is_directory(second.output_root()));
+    EXPECT_TRUE(boost::filesystem::remove(second.output_root()));
+}
+
 TEST_F(MasterStartupTest, BasicStartup1) {
     std::uintmax_t task_size = 40;
     start_master(TEST_FILE_1, task_size, 5);
