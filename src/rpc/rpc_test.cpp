@@ -182,4 +182,119 @@ TEST(RegisterWorkerTest, RequiresStringWorkerIdAndRegistrationMessageType) {
     EXPECT_THROW(message.get<RegisterWorker>(), std::invalid_argument);
 }
 
+const json task_update_message = json::parse(R"({
+    "message_type": 4,
+    "task_id": "map_task_7",
+    "attempt": 2,
+    "worker_id": "worker-1",
+    "status": 1
+})");
+
+TEST(TaskUpdateTest, AllStatusesRoundTripWithoutErrorMessage) {
+    for (const auto& [code, status] : {
+             std::pair{1, TaskStatus::SUCCESS},
+             std::pair{2, TaskStatus::FAILURE},
+             std::pair{3, TaskStatus::ALREADY_COMMITTED},
+         }) {
+        SCOPED_TRACE(code);
+        auto message = task_update_message;
+        message["status"] = code;
+        EXPECT_EQ(read_message_type(message), MessageType::TaskUpdate);
+        const auto update = message.get<TaskUpdate>();
+        EXPECT_EQ(update.identity.task_id, "map_task_7");
+        EXPECT_EQ(update.identity.attempt, 2);
+        EXPECT_EQ(update.worker_id, "worker-1");
+        EXPECT_EQ(update.status, status);
+        EXPECT_FALSE(update.error_message.has_value());
+        EXPECT_EQ(json(update), message);
+    }
+}
+
+TEST(TaskUpdateTest, NullErrorMessageIsTreatedAsAbsent) {
+    for (int code : {1, 2, 3}) {
+        SCOPED_TRACE(code);
+        auto message = task_update_message;
+        message["status"] = code;
+        message["error_message"] = nullptr;
+        const auto update = message.get<TaskUpdate>();
+        EXPECT_FALSE(update.error_message.has_value());
+        EXPECT_FALSE(json(update).contains("error_message"));
+    }
+}
+
+TEST(TaskUpdateTest, FailurePreservesErrorMessageIncludingEmptyString) {
+    for (const auto* error : {"Could not write \"part-0\"\nDisk full", ""}) {
+        SCOPED_TRACE(error);
+        auto message = task_update_message;
+        message["status"] = 2;
+        message["error_message"] = error;
+        const auto update = message.get<TaskUpdate>();
+        EXPECT_EQ(update.status, TaskStatus::FAILURE);
+        ASSERT_TRUE(update.error_message.has_value());
+        EXPECT_EQ(*update.error_message, error);
+        EXPECT_EQ(json(update), message);
+    }
+}
+
+TEST(TaskUpdateTest, RejectsErrorMessageOnNonFailureWhenEncodingAndDecoding) {
+    for (int code : {1, 3}) {
+        SCOPED_TRACE(code);
+        auto message = task_update_message;
+        message["status"] = code;
+        auto update = message.get<TaskUpdate>();
+        update.error_message = "Disk full";
+        json encoded;
+        EXPECT_THROW(to_json(encoded, update), std::invalid_argument);
+
+        message["error_message"] = "Disk full";
+        EXPECT_THROW(message.get<TaskUpdate>(), std::invalid_argument);
+    }
+}
+
+TEST(TaskUpdateTest, RejectsNonStringErrorMessageOnFailure) {
+    auto message = task_update_message;
+    message["status"] = 2;
+    for (const auto& error : {json(42), json(false), json::array(), json::object()}) {
+        SCOPED_TRACE(error.dump());
+        message["error_message"] = error;
+        EXPECT_THROW(message.get<TaskUpdate>(), json::type_error);
+    }
+}
+
+TEST(TaskUpdateTest, RejectsUnknownOrMalformedStatus) {
+    auto message = task_update_message;
+    for (const auto& status : {json(0), json(4), json(-1), json("1"), json(1.0), json(nullptr)}) {
+        SCOPED_TRACE(status.dump());
+        message["status"] = status;
+        EXPECT_THROW(message.get<TaskUpdate>(), std::invalid_argument);
+    }
+}
+
+TEST(TaskUpdateTest, RejectsMissingRequiredFields) {
+    for (const auto* field : {"message_type", "task_id", "attempt", "worker_id", "status"}) {
+        SCOPED_TRACE(field);
+        auto message = task_update_message;
+        message.erase(field);
+        EXPECT_THROW(message.get<TaskUpdate>(), json::out_of_range);
+    }
+}
+
+TEST(TaskUpdateTest, RejectsIncorrectMessageTypeAndInvalidIdentifiers) {
+    auto message = task_update_message;
+    message["message_type"] = 2;
+    EXPECT_THROW(message.get<TaskUpdate>(), std::invalid_argument);
+
+    message = task_update_message;
+    message["task_id"] = "";
+    EXPECT_THROW(message.get<TaskUpdate>(), std::invalid_argument);
+
+    message = task_update_message;
+    message["attempt"] = 0;
+    EXPECT_THROW(message.get<TaskUpdate>(), std::invalid_argument);
+
+    message = task_update_message;
+    message["worker_id"] = 1;
+    EXPECT_THROW(message.get<TaskUpdate>(), json::type_error);
+}
+
 }  // namespace

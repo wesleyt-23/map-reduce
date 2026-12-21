@@ -90,6 +90,22 @@ void to_json(json& message, const RegisterWorker& registration) {
     };
 }
 
+void to_json(json& message, const TaskUpdate& update) {
+    message = {
+        {"message_type", MessageType::TaskUpdate},
+        {"task_id", update.identity.task_id},
+        {"attempt", update.identity.attempt},
+        {"worker_id", update.worker_id},
+        {"status", update.status}
+    };
+    if (update.error_message.has_value()) {
+        if (update.status != TaskStatus::FAILURE) {
+            throw std::invalid_argument("Error message can only exist on failure task updates");
+        }
+        message ["error_message"] = *update.error_message;
+    }
+}
+
 void from_json(const json& message, AssignTaskRequest& request) {
     if (read_message_type(message) != MessageType::AssignTaskRequest) {
         throw std::invalid_argument("Expected an assign task request");
@@ -164,5 +180,40 @@ void from_json(const json& message, RegisterWorker& registration) {
     registration = {
         message.at("worker_id").get<std::string>(),
         read_integer<int>(message, "capacity"),
+    };
+}
+
+void from_json(const json& message, TaskUpdate& update) {
+    if (read_message_type(message) != MessageType::TaskUpdate) {
+        throw std::invalid_argument("Expected a task pudate message");
+    }
+
+    const int raw_status = read_integer<int>(message, "status");
+
+    switch (raw_status) {
+    case static_cast<int>(TaskStatus::SUCCESS):
+    case static_cast<int>(TaskStatus::FAILURE):
+    case static_cast<int>(TaskStatus::ALREADY_COMMITTED):
+        break;
+    default:
+        throw std::invalid_argument("Unknown task status: " +
+                                    std::to_string(raw_status));
+    }
+    auto status = static_cast<TaskStatus>(raw_status);
+
+    std::optional<std::string> error_message;
+    if (message.contains("error_message") && !message.at("error_message").is_null()) {
+        if (status != TaskStatus::FAILURE) {
+            throw std::invalid_argument("Error message is only valid for failed attempts");
+        }
+        error_message = message.at("error_message");
+    }
+
+    auto id = message.get<AssignTaskIdentity>();
+    update = {
+        std::move(id),
+        status,
+        message.at("worker_id"),
+        std::move(error_message)
     };
 }
