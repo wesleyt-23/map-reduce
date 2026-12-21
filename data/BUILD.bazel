@@ -1,5 +1,8 @@
 filegroup(
     name = "inputs",
     srcs = glob(["*.txt"]),
-    visibility = ["//src/master:__pkg__"],
+    visibility = [
+        "//src/master:__pkg__",
+        "//src/worker:__pkg__",
+    ],
 )

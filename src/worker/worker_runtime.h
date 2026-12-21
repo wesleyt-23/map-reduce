@@ -36,6 +36,7 @@ using ReduceFunction = std::function<void(
 )>;
 
 class WorkerRuntime {
+    friend class MapTaskExecutionTest;
 public:
     WorkerRuntime(MapFunction map, ReduceFunction reduce, std::string master_host,
                   unsigned short master_port, std::string worker_id, int capacity,
