@@ -12,6 +12,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace fs = boost::filesystem;
@@ -37,7 +38,7 @@ protected:
         }
     }
 
-    bool execute(WorkerRuntime& runtime, Task& task) {
+    std::pair<bool, std::string> execute(WorkerRuntime& runtime, Task& task) {
         return runtime.execute_map_task(task);
     }
 
@@ -105,13 +106,13 @@ TEST_F(MapTaskExecutionTest, TasksEvenSplit) {
         records.push_back(contents);
     };
     WorkerRuntime runtime(map, {}, "", 0, "worker", 1, 1, get_root(), 10);
-    ASSERT_TRUE(execute(runtime, first));
+    ASSERT_TRUE(execute(runtime, first).first);
     ASSERT_EQ(records, std::vector<std::string>{"one"});
     records.clear();
-    ASSERT_TRUE(execute(runtime, second));
+    ASSERT_TRUE(execute(runtime, second).first);
     ASSERT_EQ(records, std::vector<std::string>{"two"});
     records.clear();
-    ASSERT_TRUE(execute(runtime, third));
+    ASSERT_TRUE(execute(runtime, third).first);
     ASSERT_EQ(records, std::vector<std::string>{"three"});
     records.clear();
 }
@@ -132,7 +133,12 @@ TEST_F(MapTaskExecutionTest, OneBigTask) {
         records.push_back(contents);
     };
     WorkerRuntime runtime(map, {}, "", 0, "worker", 1, 1, get_root(), 10);
-    ASSERT_TRUE(execute(runtime, first));
+    const auto [published, output_path] = execute(runtime, first);
+    ASSERT_TRUE(published);
+    EXPECT_EQ(output_path, (root_ / first.task_id).string());
+    ASSERT_TRUE(fs::is_directory(output_path));
+    EXPECT_FALSE(fs::exists(root_ / (first.task_id + ":" + std::to_string(first.attempt))));
+    EXPECT_EQ(read_file(fs::path(output_path) / "part-0"), "3:one\n1:1\n3:two\n1:1\n5:three\n1:1\n");
     ASSERT_EQ(records, (std::vector<std::string>{"one", "two", "three"}));
     records.clear();
 }
@@ -162,10 +168,10 @@ TEST_F(MapTaskExecutionTest, SplitTasks1) {
         records.push_back(contents);
     };
     WorkerRuntime runtime(map, {}, "", 0, "worker", 1, 1, get_root(), 10);
-    ASSERT_TRUE(execute(runtime, first));
+    ASSERT_TRUE(execute(runtime, first).first);
     ASSERT_EQ(records, (std::vector<std::string>{"one", "two"}));
     records.clear();
-    ASSERT_TRUE(execute(runtime, second));
+    ASSERT_TRUE(execute(runtime, second).first);
     ASSERT_EQ(records, std::vector<std::string>{"three"});
 }
 
@@ -203,12 +209,16 @@ TEST_F(MapTaskExecutionTest, SplitTasks2) {
         records.push_back(contents);
     };
     WorkerRuntime runtime(map, {}, "", 0, "worker", 1, 1, get_root(), 10);
-    ASSERT_TRUE(execute(runtime, first));
+    ASSERT_TRUE(execute(runtime, first).first);
     ASSERT_EQ(records, (std::vector<std::string>{"one", "two"}));
     records.clear();
-    ASSERT_TRUE(execute(runtime, second));
+    const auto [published, output_path] = execute(runtime, second);
+    ASSERT_TRUE(published);
+    EXPECT_EQ(output_path, (root_ / second.task_id).string());
+    ASSERT_TRUE(fs::is_directory(output_path));
+    EXPECT_TRUE(read_file(fs::path(output_path) / "part-0").empty());
     ASSERT_EQ(records, std::vector<std::string>());
-    ASSERT_TRUE(execute(runtime, third));
+    ASSERT_TRUE(execute(runtime, third).first);
     ASSERT_EQ(records, std::vector<std::string>{"three"});
 }
 
@@ -238,14 +248,22 @@ TEST_F(MapTaskExecutionTest, MultipleAttempts) {
     };
     WorkerRuntime runtime(map, {}, "", 0, "worker", 1, 1, get_root(), 10);
     std::string task_dir = (get_root() / first.task_id).string();
-    ASSERT_TRUE(execute(runtime, first));
+    const auto [first_published, first_output_path] = execute(runtime, first);
+    ASSERT_TRUE(first_published);
+    EXPECT_EQ(first_output_path, task_dir);
+    ASSERT_TRUE(fs::is_directory(first_output_path));
     ASSERT_EQ(records, (std::vector<std::string>{"one", "two"}));
     records.clear();
-    ASSERT_FALSE(execute(runtime, second));
+    const auto [second_published, second_output_path] = execute(runtime, second);
+    ASSERT_FALSE(second_published);
+    EXPECT_EQ(second_output_path, task_dir);
+    EXPECT_EQ(second_output_path, first_output_path);
+    ASSERT_TRUE(fs::is_directory(second_output_path));
     ASSERT_EQ(records, (std::vector<std::string>{"one", "two", "three"}));
-    EXPECT_TRUE(fs::exists(task_dir));
+    EXPECT_FALSE(fs::exists(root_ / (first.task_id + ":" + std::to_string(first.attempt))));
+    EXPECT_FALSE(fs::exists(root_ / (second.task_id + ":" + std::to_string(second.attempt))));
 
-    boost::filesystem::path output_file = fs::path(task_dir) / "part-0";
+    const fs::path output_file = fs::path(second_output_path) / "part-0";
     ASSERT_TRUE(fs::exists(output_file));
 
     EXPECT_EQ(read_file(output_file), "3:one\n1:1\n3:two\n1:1\n");

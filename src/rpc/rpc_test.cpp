@@ -187,7 +187,8 @@ const json task_update_message = json::parse(R"({
     "task_id": "map_task_7",
     "attempt": 2,
     "worker_id": "worker-1",
-    "status": 1
+    "status": 1,
+    "output_path": "/tmp/job-1234/map_task_7"
 })");
 
 TEST(TaskUpdateTest, AllStatusesRoundTripWithoutErrorMessage) {
@@ -199,6 +200,9 @@ TEST(TaskUpdateTest, AllStatusesRoundTripWithoutErrorMessage) {
         SCOPED_TRACE(code);
         auto message = task_update_message;
         message["status"] = code;
+        if (status == TaskStatus::FAILURE) {
+            message.erase("output_path");
+        }
         EXPECT_EQ(read_message_type(message), MessageType::TaskUpdate);
         const auto update = message.get<TaskUpdate>();
         EXPECT_EQ(update.identity.task_id, "map_task_7");
@@ -206,6 +210,12 @@ TEST(TaskUpdateTest, AllStatusesRoundTripWithoutErrorMessage) {
         EXPECT_EQ(update.worker_id, "worker-1");
         EXPECT_EQ(update.status, status);
         EXPECT_FALSE(update.error_message.has_value());
+        if (status == TaskStatus::FAILURE) {
+            EXPECT_FALSE(update.output_path.has_value());
+        } else {
+            ASSERT_TRUE(update.output_path.has_value());
+            EXPECT_EQ(*update.output_path, "/tmp/job-1234/map_task_7");
+        }
         EXPECT_EQ(json(update), message);
     }
 }
@@ -215,6 +225,9 @@ TEST(TaskUpdateTest, NullErrorMessageIsTreatedAsAbsent) {
         SCOPED_TRACE(code);
         auto message = task_update_message;
         message["status"] = code;
+        if (code == static_cast<int>(TaskStatus::FAILURE)) {
+            message.erase("output_path");
+        }
         message["error_message"] = nullptr;
         const auto update = message.get<TaskUpdate>();
         EXPECT_FALSE(update.error_message.has_value());
@@ -227,11 +240,13 @@ TEST(TaskUpdateTest, FailurePreservesErrorMessageIncludingEmptyString) {
         SCOPED_TRACE(error);
         auto message = task_update_message;
         message["status"] = 2;
+        message.erase("output_path");
         message["error_message"] = error;
         const auto update = message.get<TaskUpdate>();
         EXPECT_EQ(update.status, TaskStatus::FAILURE);
         ASSERT_TRUE(update.error_message.has_value());
         EXPECT_EQ(*update.error_message, error);
+        EXPECT_FALSE(update.output_path.has_value());
         EXPECT_EQ(json(update), message);
     }
 }
@@ -254,11 +269,64 @@ TEST(TaskUpdateTest, RejectsErrorMessageOnNonFailureWhenEncodingAndDecoding) {
 TEST(TaskUpdateTest, RejectsNonStringErrorMessageOnFailure) {
     auto message = task_update_message;
     message["status"] = 2;
+    message.erase("output_path");
     for (const auto& error : {json(42), json(false), json::array(), json::object()}) {
         SCOPED_TRACE(error.dump());
         message["error_message"] = error;
         EXPECT_THROW(message.get<TaskUpdate>(), json::type_error);
     }
+}
+
+TEST(TaskUpdateTest, NonFailureRequiresOutputPathWhenEncodingAndDecoding) {
+    for (int code : {1, 3}) {
+        SCOPED_TRACE(code);
+        auto message = task_update_message;
+        message["status"] = code;
+        auto update = message.get<TaskUpdate>();
+        update.output_path.reset();
+        json encoded;
+        EXPECT_THROW(to_json(encoded, update), std::invalid_argument);
+
+        message.erase("output_path");
+        EXPECT_THROW(message.get<TaskUpdate>(), std::invalid_argument);
+        message["output_path"] = nullptr;
+        EXPECT_THROW(message.get<TaskUpdate>(), std::invalid_argument);
+    }
+}
+
+TEST(TaskUpdateTest, RejectsNonStringOutputPathOnNonFailure) {
+    for (int code : {1, 3}) {
+        SCOPED_TRACE(code);
+        auto message = task_update_message;
+        message["status"] = code;
+        for (const auto& path : {json(42), json(false), json::array(), json::object()}) {
+            SCOPED_TRACE(path.dump());
+            message["output_path"] = path;
+            EXPECT_THROW(message.get<TaskUpdate>(), json::type_error);
+        }
+    }
+}
+
+TEST(TaskUpdateTest, RejectsOutputPathOnFailureWhenEncodingAndDecoding) {
+    auto message = task_update_message;
+    message["status"] = 2;
+    EXPECT_THROW(message.get<TaskUpdate>(), std::invalid_argument);
+
+    message.erase("output_path");
+    auto update = message.get<TaskUpdate>();
+    update.output_path = "/tmp/job-1234/map_task_7";
+    json encoded;
+    EXPECT_THROW(to_json(encoded, update), std::invalid_argument);
+}
+
+TEST(TaskUpdateTest, NullOutputPathOnFailureIsTreatedAsAbsent) {
+    auto message = task_update_message;
+    message["status"] = 2;
+    message["output_path"] = nullptr;
+    const auto update = message.get<TaskUpdate>();
+    EXPECT_EQ(update.status, TaskStatus::FAILURE);
+    EXPECT_FALSE(update.output_path.has_value());
+    EXPECT_FALSE(json(update).contains("output_path"));
 }
 
 TEST(TaskUpdateTest, RejectsUnknownOrMalformedStatus) {

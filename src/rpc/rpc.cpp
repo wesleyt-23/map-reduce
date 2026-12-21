@@ -104,6 +104,14 @@ void to_json(json& message, const TaskUpdate& update) {
         }
         message ["error_message"] = *update.error_message;
     }
+    if (update.output_path.has_value()) {
+        if (update.status == TaskStatus::FAILURE) {
+            throw std::invalid_argument("Failed tasks should not have output paths");
+        }
+        message["output_path"] = *update.output_path;
+    } else if (update.status != TaskStatus::FAILURE) {
+        throw std::invalid_argument("Successful and already completed tasks must specify output path");
+    }
 }
 
 void from_json(const json& message, AssignTaskRequest& request) {
@@ -208,12 +216,23 @@ void from_json(const json& message, TaskUpdate& update) {
         }
         error_message = message.at("error_message");
     }
+    
+    std::optional<std::string> output_path;
+    if (message.contains("output_path") && !message.at("output_path").is_null()) {
+        if (status == TaskStatus::FAILURE) {
+            throw std::invalid_argument("Failed tasks should not have output paths");
+        }
+        output_path = message.at("output_path");
+    } else if (status != TaskStatus::FAILURE) {
+        throw std::invalid_argument("Successful and completed tasks must specify an output path");
+    }
 
     auto id = message.get<AssignTaskIdentity>();
     update = {
         std::move(id),
         status,
         message.at("worker_id"),
-        std::move(error_message)
+        std::move(error_message),
+        output_path
     };
 }

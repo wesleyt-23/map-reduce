@@ -102,7 +102,41 @@ void WorkerRuntime::worker_thread() {
         try {
             Task nextTask = queue_.poll();
             if (nextTask.type == TaskType::Map) {
-                execute_map_task(nextTask);
+                TaskUpdate update = {
+                    {nextTask.task_id, nextTask.attempt},
+                    TaskStatus::FAILURE,
+                    worker_id_,
+                    std::nullopt,
+                    std::nullopt
+                };
+                try {
+                    std::pair<bool, std::string> res = execute_map_task(nextTask);
+                    if (res.first) {
+                        update.status = TaskStatus::SUCCESS;
+                    } else {
+                        update.status = TaskStatus::ALREADY_COMMITTED;
+                    }
+                    update.output_path = res.second;
+                } catch (std::exception& error) {
+                    update.error_message = error.what();
+                } catch (...) {
+                    update.error_message = "Unknown error";
+                }
+                auto message = json(update).dump(
+                    -1, ' ', false, json::error_handler_t::replace
+                );
+                if (message.size() > 4096 && update.error_message) {
+                    update.error_message.reset();
+                    message = json(update).dump();
+                }
+                net::post(io_, [connection = connection_, message = std::move(message)]() mutable {
+                    try {
+                        connection->send(std::move(message));
+                    } catch (std::exception& error) {
+                        std::cerr << error.what() << std::endl;
+                        connection->close();
+                    }
+                }); 
             }
         } catch (std::exception& error) {
             std::cerr << error.what() << std::endl;
@@ -110,7 +144,7 @@ void WorkerRuntime::worker_thread() {
     }
 }
 
-bool WorkerRuntime::execute_map_task(Task& task) {
+std::pair<bool, std::string> WorkerRuntime::execute_map_task(Task& task) {
     if (task.task_id.empty() || task.task_id == "." || task.task_id == ".." ||
         task.task_id.find_first_of("/\\") != std::string::npos ||
         task.task_id.find('\0') != std::string::npos) {
@@ -173,7 +207,7 @@ bool WorkerRuntime::execute_map_task(Task& task) {
         throw;
     }
     
-    return writer.publish();
+    return {writer.publish(), (output_root_ / task.task_id).string()};
 }
 
 void WorkerRuntime::parse_message(const std::shared_ptr<map_reduce::Connection>& connection,

@@ -73,6 +73,7 @@ struct TaskUpdate {
     TaskStatus status;
     std::string worker_id;
     std::optional<std::string> error_message;
+    std::optional<std::string> output_path;
 };
 
 using Payload = std::variant<
