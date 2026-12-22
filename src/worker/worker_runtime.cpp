@@ -15,6 +15,7 @@
 #include <fstream>
 #include <limits>
 #include <utility>
+#include <atomic>
 
 namespace net = boost::asio;
 using net::ip::tcp;
@@ -100,17 +101,17 @@ void WorkerRuntime::register_worker() {
 void WorkerRuntime::worker_thread() {
     while (true) {
         try {
-            Task nextTask = queue_.poll();
-            if (nextTask.type == TaskType::Map) {
+            auto nextTask = queue_.poll();
+            if (nextTask->type == TaskType::Map) {
                 TaskUpdate update = {
-                    {nextTask.task_id, nextTask.attempt},
+                    {nextTask->task_id, nextTask->attempt},
                     TaskStatus::FAILURE,
                     worker_id_,
                     std::nullopt,
                     std::nullopt
                 };
                 try {
-                    std::pair<bool, std::string> res = execute_map_task(nextTask);
+                    std::pair<bool, std::string> res = execute_map_task(*nextTask);
                     if (res.first) {
                         update.status = TaskStatus::SUCCESS;
                     } else {
@@ -162,6 +163,11 @@ std::pair<bool, std::string> WorkerRuntime::execute_map_task(Task& task) {
     if (*task.offset > *task.end_offset) {
         throw std::runtime_error("Task " + task.task_id + " failed to execute because end offset is less than offset");
     }
+
+    if (task.is_cancelled->load()) {
+        return {false,  (output_root_ / task.task_id).string()};
+    }
+
     std::ifstream input(*(task.location), std::ios::binary);
 
     if (!input.is_open()) {
@@ -190,7 +196,8 @@ std::pair<bool, std::string> WorkerRuntime::execute_map_task(Task& task) {
     std::streampos pos;
     try {
         while (input.good() && (pos = input.tellg()) != -1
-            && static_cast<std::uintmax_t>(pos) < *task.end_offset) {
+            && static_cast<std::uintmax_t>(pos) < *task.end_offset
+            && !task.is_cancelled->load()) {
             if (!std::getline(input, record)) {
                 if (input.bad() || !input.eof()) {
                     throw std::runtime_error("Failed to read input file");
@@ -206,6 +213,11 @@ std::pair<bool, std::string> WorkerRuntime::execute_map_task(Task& task) {
         writer.cancel();
         throw;
     }
+
+    if (task.is_cancelled->load()) {
+        writer.cancel();
+        return {false,  (output_root_ / task.task_id).string()};
+    }
     
     return {writer.publish(), (output_root_ / task.task_id).string()};
 }
@@ -214,10 +226,14 @@ void WorkerRuntime::parse_message(const std::shared_ptr<map_reduce::Connection>&
                                   std::string_view data) {
     try {
         const json message = json::parse(data);
-        if (read_message_type(message) != MessageType::AssignTaskRequest) {
+        MessageType type = read_message_type(message);
+        if (type == MessageType::AssignTaskRequest) {
+            handle_assign_task(connection, message);
+        } else if (type == MessageType::CancelTaskRequest) {
+            handle_cancel_task(connection, message);
+        } else {
             throw std::invalid_argument("Unexpected message type received by worker");
         }
-        handle_assign_task(connection, message);
     } catch (const json::parse_error& error) {
         std::cerr << "Worker " << worker_id_ << " could not parse JSON at byte " << error.byte << '\n';
         throw;
@@ -233,7 +249,7 @@ void WorkerRuntime::handle_assign_task(const std::shared_ptr<map_reduce::Connect
         const auto request = message.get<AssignTaskRequest>();
         std::cout << "WORKER " << worker_id_ << " RECEIVED TASK " << request.identity.task_id
                   << " ATTEMPT " << request.identity.attempt << std::endl;
-        Task task = make_queued_task(request, num_partitions_);
+        std::shared_ptr<Task> task = std::make_shared<Task>(make_queued_task(request, num_partitions_));
         EnqueueResult result;
         try {
             result = queue_.enqueue(task);
@@ -253,4 +269,10 @@ void WorkerRuntime::handle_assign_task(const std::shared_ptr<map_reduce::Connect
     } catch (...) {
         throw;
     }
+}
+
+void WorkerRuntime::handle_cancel_task(const std::shared_ptr<map_reduce::Connection>& connection,
+                                        const json& message) {
+    const auto request = message.get<CancelTaskRequest>();
+    queue_.cancel_task(request.task_id);
 }

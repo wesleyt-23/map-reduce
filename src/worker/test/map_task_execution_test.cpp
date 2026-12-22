@@ -9,9 +9,11 @@
 #include <cstdint>
 #include <cstdlib>
 #include <iterator>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -267,6 +269,101 @@ TEST_F(MapTaskExecutionTest, MultipleAttempts) {
     ASSERT_TRUE(fs::exists(output_file));
 
     EXPECT_EQ(read_file(output_file), "3:one\n1:1\n3:two\n1:1\n");
+}
+
+TEST_F(MapTaskExecutionTest, CancelledBeforeExecutionSkipsMapping) {
+    auto task = std::make_shared<Task>(Task{
+        "task-1", 1, TaskType::Map, (root_ / "missing-input.txt").string(),
+        std::nullopt, 0, 12
+    });
+    const auto committed = root_ / task->task_id;
+    ASSERT_TRUE(fs::create_directory(committed));
+    fs::ofstream file(committed / "part-0", std::ios::binary);
+    file << "committed output";
+    file.close();
+    ASSERT_TRUE(file);
+
+    WorkerQueue queue(1);
+    ASSERT_EQ(queue.enqueue(task).status, AssignTaskStatus::SUCCESS);
+    queue.cancel_task(task->task_id);
+    auto cancelled = queue.poll();
+    ASSERT_EQ(cancelled, task);
+    ASSERT_TRUE(cancelled->is_cancelled->load());
+
+    auto map = [](std::string, std::string, const Emit&) {
+        ADD_FAILURE() << "Cancelled task reached the mapper";
+    };
+    WorkerRuntime runtime(map, {}, "", 0, "worker", 1, 1, root_);
+    const auto [published, output_path] = execute(runtime, *cancelled);
+
+    EXPECT_FALSE(published);
+    EXPECT_EQ(output_path, committed.string());
+    EXPECT_FALSE(fs::exists(root_ / "task-1:1"));
+    EXPECT_EQ(read_file(committed / "part-0"), "committed output");
+}
+
+TEST_F(MapTaskExecutionTest, CancellationDuringExecutionRemovesFlushedOutput) {
+    auto task = std::make_shared<Task>(Task{
+        "task-1", 1, TaskType::Map, TEST_FILE, std::nullopt, 0, 12
+    });
+    const auto attempt = root_ / "task-1:1";
+    WorkerQueue queue(1);
+    ASSERT_EQ(queue.enqueue(task).status, AssignTaskStatus::SUCCESS);
+    auto running = queue.poll();
+    ASSERT_EQ(running, task);
+    ASSERT_FALSE(running->is_cancelled->load());
+
+    std::vector<std::string> records;
+    auto map = [&](std::string, std::string contents, const Emit& emit) {
+        records.push_back(contents);
+        emit(contents, "1");
+        EXPECT_GT(fs::file_size(attempt / "part-0"), 0u);
+        std::thread canceller([&] {
+            queue.cancel_task(task->task_id);
+        });
+        canceller.join();
+    };
+    WorkerRuntime runtime(map, {}, "", 0, "worker", 1, 1, root_, /*buffer_threshold=*/1);
+    const auto [published, output_path] = execute(runtime, *running);
+
+    EXPECT_FALSE(published);
+    EXPECT_EQ(output_path, (root_ / task->task_id).string());
+    EXPECT_EQ(records, std::vector<std::string>{"one"});
+    EXPECT_TRUE(running->is_cancelled->load());
+    EXPECT_TRUE(fs::is_empty(root_));
+}
+
+TEST_F(MapTaskExecutionTest, CancellationDuringExecutionPreservesCommittedOutput) {
+    auto task = std::make_shared<Task>(Task{
+        "task-1", 1, TaskType::Map, TEST_FILE, std::nullopt, 0, 12
+    });
+    const auto attempt = root_ / "task-1:1";
+    const auto committed = root_ / task->task_id;
+    WorkerQueue queue(1);
+    ASSERT_EQ(queue.enqueue(task).status, AssignTaskStatus::SUCCESS);
+    auto running = queue.poll();
+
+    std::vector<std::string> records;
+    auto map = [&](std::string, std::string contents, const Emit& emit) {
+        records.push_back(contents);
+        emit(contents, "1");
+        EXPECT_GT(fs::file_size(attempt / "part-0"), 0u);
+
+        ASSERT_TRUE(fs::create_directory(committed));
+        fs::ofstream file(committed / "part-0", std::ios::binary);
+        file << "committed output";
+        file.close();
+        ASSERT_TRUE(file);
+        queue.cancel_task(task->task_id);
+    };
+    WorkerRuntime runtime(map, {}, "", 0, "worker", 1, 1, root_, /*buffer_threshold=*/1);
+    const auto [published, output_path] = execute(runtime, *running);
+
+    EXPECT_FALSE(published);
+    EXPECT_EQ(output_path, committed.string());
+    EXPECT_EQ(records, std::vector<std::string>{"one"});
+    EXPECT_FALSE(fs::exists(attempt));
+    EXPECT_EQ(read_file(committed / "part-0"), "committed output");
 }
 
 TEST_F(MapTaskExecutionTest, RejectsMissingStartOffset) {

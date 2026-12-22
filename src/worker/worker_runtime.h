@@ -66,5 +66,7 @@ private:
     void parse_message(const std::shared_ptr<map_reduce::Connection>& connection, std::string_view data);
     void handle_assign_task(const std::shared_ptr<map_reduce::Connection>& connection,
                             const nlohmann::json& message);
+    void handle_cancel_task(const std::shared_ptr<map_reduce::Connection>& connection,
+                            const nlohmann::json& message);
     std::pair<bool, std::string> execute_map_task(Task& task);
 };
