@@ -5,13 +5,17 @@
 
 #include <boost/asio/connect.hpp>
 #include <boost/asio/ip/tcp.hpp>
+#include <boost/filesystem/operations.hpp>
 #include <nlohmann/json.hpp>
 
 #include <exception>
 #include <iostream>
 #include <optional>
 #include <stdexcept>
+#include <fstream>
+#include <limits>
 #include <utility>
+#include <atomic>
 
 namespace net = boost::asio;
 using net::ip::tcp;
@@ -19,33 +23,46 @@ using nlohmann::json;
 
 namespace {
 
-Task make_queued_task(const AssignTaskRequest& request) {
+Task make_queued_task(const AssignTaskRequest& request, int num_partitions) {
     const auto& [task_id, attempt] = request.identity;
     if (const auto* map = std::get_if<MapAssignment>(&request.assignment)) {
         return {
-            task_id, attempt, TaskType::Map, map->location, request.partition_count,
+            task_id, attempt, TaskType::Map, map->location,
             std::nullopt, map->offset, map->end_offset,
         };
     }
-    return {
-        task_id, attempt, TaskType::Reduce, std::nullopt, request.partition_count,
-        std::get<ReduceAssignment>(request.assignment).partition, std::nullopt, std::nullopt,
-    };
+    const int partition = std::get<ReduceAssignment>(request.assignment).partition;
+    if (partition >= num_partitions) {
+        throw std::invalid_argument("Reduce partition is outside the configured range");
+    }
+    return {task_id, attempt, TaskType::Reduce, std::nullopt, partition, std::nullopt, std::nullopt};
 }
 
 }  // namespace
 
+
 WorkerRuntime::WorkerRuntime(MapFunction map, ReduceFunction reduce, std::string master_host,
-                             unsigned short master_port, std::string worker_id, int capacity)
+                             unsigned short master_port, std::string worker_id, int capacity,
+                             int num_partitions, boost::filesystem::path output_root,
+                             std::size_t buffer_threshold)
     : map_(std::move(map)),
       reduce_(std::move(reduce)),
       master_host_(std::move(master_host)),
       master_port_(master_port),
       worker_id_(std::move(worker_id)),
       capacity_(capacity),
-      queue_(capacity_) {
+      num_partitions_(num_partitions),
+      output_root_(std::move(output_root)),
+      queue_(capacity_),
+      buffer_threshold_(buffer_threshold) {
     if (capacity_ < 0) {
         throw std::invalid_argument("Worker capacity must be nonnegative");
+    }
+    if (num_partitions_ <= 0) {
+        throw std::invalid_argument("Partition count must be positive");
+    }
+    if (output_root_.empty()) {
+        throw std::invalid_argument("Output root must not be empty");
     }
 }
 
@@ -84,49 +101,178 @@ void WorkerRuntime::register_worker() {
 void WorkerRuntime::worker_thread() {
     while (true) {
         try {
-            Task nextTask = queue_.poll();
+            auto nextTask = queue_.poll();
+            if (nextTask->type == TaskType::Map) {
+                TaskUpdate update = {
+                    {nextTask->task_id, nextTask->attempt},
+                    TaskStatus::FAILURE,
+                    worker_id_,
+                    std::nullopt,
+                    std::nullopt
+                };
+                try {
+                    std::pair<bool, std::string> res = execute_map_task(*nextTask);
+                    if (res.first) {
+                        update.status = TaskStatus::SUCCESS;
+                    } else {
+                        update.status = TaskStatus::ALREADY_COMMITTED;
+                    }
+                    update.output_path = res.second;
+                } catch (std::exception& error) {
+                    update.error_message = error.what();
+                } catch (...) {
+                    update.error_message = "Unknown error";
+                }
+                auto message = json(update).dump(
+                    -1, ' ', false, json::error_handler_t::replace
+                );
+                if (message.size() > 4096 && update.error_message) {
+                    update.error_message.reset();
+                    message = json(update).dump();
+                }
+                net::post(io_, [connection = connection_, message = std::move(message)]() mutable {
+                    try {
+                        connection->send(std::move(message));
+                    } catch (std::exception& error) {
+                        std::cerr << error.what() << std::endl;
+                        connection->close();
+                    }
+                }); 
+            }
         } catch (std::exception& error) {
             std::cerr << error.what() << std::endl;
         }
     }
 }
+
+std::pair<bool, std::string> WorkerRuntime::execute_map_task(Task& task) {
+    if (task.task_id.empty() || task.task_id == "." || task.task_id == ".." ||
+        task.task_id.find_first_of("/\\") != std::string::npos ||
+        task.task_id.find('\0') != std::string::npos) {
+        throw std::invalid_argument("Map task ID must be a single directory name");
+    }
+    if (!task.location.has_value()) {
+        throw std::runtime_error("Task " + task.task_id + " failed to execute because no location was specified");
+    }
+    if (!task.offset.has_value()) {
+        throw std::runtime_error("Task " + task.task_id + " failed to execute because no offset was specified");
+    }
+    if (!task.end_offset.has_value()) {
+        throw std::runtime_error("Task " + task.task_id + " failed to execute because no end offset was specified");
+    }
+    if (*task.offset > *task.end_offset) {
+        throw std::runtime_error("Task " + task.task_id + " failed to execute because end offset is less than offset");
+    }
+
+    if (task.is_cancelled->load()) {
+        return {false,  (output_root_ / task.task_id).string()};
+    }
+
+    std::ifstream input(*(task.location), std::ios::binary);
+
+    if (!input.is_open()) {
+        throw std::runtime_error(
+            "Failed to open input file " + *task.location
+        );
+    }
+    if (*task.end_offset > boost::filesystem::file_size(*task.location)) {
+        throw std::runtime_error("Task " + task.task_id + " does not fit in the file size constraints");
+    }
+    if (*task.offset > 0) {
+        input.seekg(*(task.offset) - 1, std::ios::beg);
+        input.ignore(std::numeric_limits<std::streamsize>::max(), '\n');
+    }
+    if (input.bad() ||(input.fail() &&!input.eof())) {
+        throw std::runtime_error("Error reading input file");
+    }
+    const auto attempt_name = task.task_id + ":" + std::to_string(task.attempt);
+    std::string attempt_dir = (output_root_ / attempt_name).string();
+    MapTaskWriter writer(num_partitions_, buffer_threshold_, task, attempt_dir);
+    const Emit emit = [&writer] (std::string_view key, std::string_view value) {
+        writer.emit(key, value);
+    };
+
+    std::string record;
+    std::streampos pos;
+    try {
+        while (input.good() && (pos = input.tellg()) != -1
+            && static_cast<std::uintmax_t>(pos) < *task.end_offset
+            && !task.is_cancelled->load()) {
+            if (!std::getline(input, record)) {
+                if (input.bad() || !input.eof()) {
+                    throw std::runtime_error("Failed to read input file");
+                }
+                break;
+            }
+            map_(*(task.location), record, emit);
+        }
+        if (pos == -1) {
+            throw std:: runtime_error("Failed to read input file");
+        }
+    } catch (...) {
+        writer.cancel();
+        throw;
+    }
+
+    if (task.is_cancelled->load()) {
+        writer.cancel();
+        return {false,  (output_root_ / task.task_id).string()};
+    }
+    
+    return {writer.publish(), (output_root_ / task.task_id).string()};
+}
+
 void WorkerRuntime::parse_message(const std::shared_ptr<map_reduce::Connection>& connection,
                                   std::string_view data) {
     try {
         const json message = json::parse(data);
-        if (read_message_type(message) == MessageType::AssignTaskRequest) {
+        MessageType type = read_message_type(message);
+        if (type == MessageType::AssignTaskRequest) {
             handle_assign_task(connection, message);
+        } else if (type == MessageType::CancelTaskRequest) {
+            handle_cancel_task(connection, message);
+        } else {
+            throw std::invalid_argument("Unexpected message type received by worker");
         }
     } catch (const json::parse_error& error) {
         std::cerr << "Worker " << worker_id_ << " could not parse JSON at byte " << error.byte << '\n';
+        throw;
     } catch (const std::exception& error) {
         std::cerr << "Worker " << worker_id_ << " could not handle message (" << error.what() << ")\n";
+        throw;
     }
 }
 
 void WorkerRuntime::handle_assign_task(const std::shared_ptr<map_reduce::Connection>& connection,
                                        const json& message) {
-    AssignTaskRequest request{};
-    EnqueueResult result;
     try {
-        message.get_to(request);
+        const auto request = message.get<AssignTaskRequest>();
         std::cout << "WORKER " << worker_id_ << " RECEIVED TASK " << request.identity.task_id
                   << " ATTEMPT " << request.identity.attempt << std::endl;
-        Task task = make_queued_task(request);
-        result = queue_.enqueue(task);
-    } catch (const std::exception& error) {
-        // A rejection can only be matched to a request with a valid task ID and attempt.
-        request.identity = message.get<AssignTaskIdentity>();
-        std::cerr << "Worker " << worker_id_ << " rejected task " << request.identity.task_id
-                  << " attempt " << request.identity.attempt << " (" << error.what() << ")\n";
-        result = {AssignTaskStatus::UNKNOWN_FAILURE, std::nullopt};
-    }
+        std::shared_ptr<Task> task = std::make_shared<Task>(make_queued_task(request, num_partitions_));
+        EnqueueResult result;
+        try {
+            result = queue_.enqueue(task);
+        } catch (const std::exception& error) {
+            std::cerr << "Worker " << worker_id_ << " rejected task " << request.identity.task_id
+                      << " attempt " << request.identity.attempt << " (" << error.what() << ")\n";
+            result = {AssignTaskStatus::UNKNOWN_FAILURE, std::nullopt};
+        }
 
-    const json response = AssignTaskResponse {
-        request.identity,
-        worker_id_,
-        result.status,
-        result.attempt
-    };
-    connection->send(response.dump());
+        const json response = AssignTaskResponse {
+            request.identity,
+            worker_id_,
+            result.status,
+            result.attempt
+        };
+        connection->send(response.dump());
+    } catch (...) {
+        throw;
+    }
+}
+
+void WorkerRuntime::handle_cancel_task(const std::shared_ptr<map_reduce::Connection>& connection,
+                                        const json& message) {
+    const auto request = message.get<CancelTaskRequest>();
+    queue_.cancel_task(request.task_id);
 }

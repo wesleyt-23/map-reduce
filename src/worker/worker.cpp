@@ -6,7 +6,7 @@
 #include <string_view>
 #include <utility>
 
-void map(std::string_view input, int partitions) {
+void map(std::string document, std::string contents, const Emit& emit) {
 }
 
 void reduce(int partition, std::string_view intermediate) {
@@ -18,6 +18,8 @@ int main(int argc, char* argv[]) {
     unsigned short master_port = 0;
     std::string worker_id;
     int capacity = 10;
+    int num_partitions;
+    std::string output_root;
 
     app.add_option("--master-host", master_host, "Master hostname or IP address")
         ->required();
@@ -28,10 +30,16 @@ int main(int argc, char* argv[]) {
     app.add_option("--capacity", capacity, "Maximum assigned tasks")
         ->check(CLI::NonNegativeNumber)
         ->capture_default_str();
+    app.add_option("--num-partitions", num_partitions, "Number of reduce task partitions")
+        ->required()
+        ->check(CLI::PositiveNumber);
+    app.add_option("--output-root", output_root, "Shared output directory for this job")
+        ->required()
+        ->check(CLI::ExistingDirectory);
     CLI11_PARSE(app, argc, argv);
 
     WorkerRuntime runtime(map, reduce, std::move(master_host), master_port,
-                          std::move(worker_id), capacity);
+                          std::move(worker_id), capacity, num_partitions, output_root);
     runtime.run();
     return 0;
 }

@@ -43,7 +43,7 @@ public:
         std::shared_ptr<map_reduce::Connection> connection;
         std::size_t capacity;
         std::unordered_map<std::string, int> pending;
-        std::unordered_set<std::string> current_work;
+        std::unordered_map<std::string, int> current_work;
         std::vector<std::string> finished;
         std::unordered_set<std::string> assigned_tasks;
     };
@@ -63,9 +63,11 @@ public:
 
     std::size_t pending_map_task_count() const noexcept;
     std::size_t failed_map_task_count() const noexcept;
+    std::uintmax_t completed_map_task_count() const noexcept;
     const MapTask* find_map_task(const std::string& task_id) const;
     const WorkerState* find_worker_state(const std::string& worker_id) const;
     std::uint16_t listening_port() const;
+    const boost::filesystem::path& output_root() const noexcept;
 
     // Dispatches ready tasks immediately through the registered connection.
     bool register_worker(const std::string& worker_id, int capacity,
@@ -87,7 +89,11 @@ private:
     void handle_disconnect(std::shared_ptr<map_reduce::Connection> connection);
     void handle_assign_task_response(const std::shared_ptr<map_reduce::Connection>& connection,
                                      const nlohmann::json& message);
+    void handle_task_update(const std::shared_ptr<map_reduce::Connection>& connection,
+                            const nlohmann::json& message);
+    void handle_task_failure(MapTask& task, WorkerState& worker);
     void dispatch_map_tasks();
+    void broadcast_task_completion(MapTask& task);
     bool should_assign(const std::string& task_id);
     void async_terminate(std::shared_ptr<boost::process::v2::process> child,
         std::function<void(boost::system::error_code)> on_complete);
@@ -95,6 +101,7 @@ private:
     boost::asio::io_context& io_;
     boost::asio::ip::tcp::acceptor acceptor_;
     boost::filesystem::path worker_binary_;
+    boost::filesystem::path output_root_;
     std::uintmax_t map_size;
     std::string file_path;
     const std::uintmax_t file_size_;

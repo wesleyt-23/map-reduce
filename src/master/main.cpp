@@ -2,6 +2,7 @@
 
 #include <CLI/CLI.hpp>
 
+#include <iostream>
 #include <string>
 
 int main(int argc, char* argv[]) {
@@ -30,11 +31,15 @@ int main(int argc, char* argv[]) {
                    "Maximum assigned tasks per worker")
         ->check(CLI::NonNegativeNumber)
         ->capture_default_str();
+    app.add_option("--num-workers", num_workers, "Number of worker processes to launch")
+        ->check(CLI::NonNegativeNumber)
+        ->capture_default_str();
     CLI11_PARSE(app, argc, argv);
     boost::asio::io_context io;
     Master master(io, file_path, map_size, num_partitions,
                   boost::filesystem::path(binary_path), worker_capacity, num_workers);
     master.execute();
+    std::cout << "Job output directory " << master.output_root() << std::endl;
     io.run();
     return 1;
 }

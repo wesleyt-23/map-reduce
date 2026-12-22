@@ -1,5 +1,6 @@
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
 
 cc_binary(
     name = "worker",
@@ -22,9 +23,52 @@ cc_library(
         "//src/rpc:rpc",
         "@boost.asio//:boost.asio",
         "@nlohmann_json//:json",
-        ":worker_queue"
+        ":worker_queue",
+        ":map_task_writer",
+        "@boost.filesystem//:boost.filesystem",
     ],
     visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "map_task_writer",
+    hdrs = ["map_task_writer.h"],
+    srcs = ["map_task_writer.cpp"],
+    copts = ["-std=c++17"],
+    deps = [
+        ":worker_queue",
+        "@boost.filesystem//:boost.filesystem",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+cc_test(
+    name = "map_task_execution_test",
+    size = "small",
+    srcs = ["test/map_task_execution_test.cpp"],
+    copts = ["-std=c++17"],
+    data = ["//data:inputs"],
+    deps = [
+        ":worker_queue",
+        ":worker_runtime",
+        "//src/rpc:rpc",
+        "@boost.filesystem//:boost.filesystem",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "map_task_writer_test",
+    size = "small",
+    srcs = ["test/map_task_writer_test.cpp"],
+    copts = ["-std=c++17"],
+    deps = [
+        ":map_task_writer",
+        "@boost.filesystem//:boost.filesystem",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+    ],
 )
 
 cc_library(

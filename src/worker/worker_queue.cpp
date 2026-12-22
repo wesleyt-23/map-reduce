@@ -3,27 +3,27 @@
 #include <iostream>
 
 WorkerQueue::WorkerQueue (int capacity) : capacity_(capacity) {}
-EnqueueResult WorkerQueue::enqueue(Task& task) {
+EnqueueResult WorkerQueue::enqueue(std::shared_ptr<Task> task) {
     std::lock_guard lock(mutex_);
 
-    auto stored_task = byTaskId_.find(task.task_id);
+    auto stored_task = byTaskId_.find(task->task_id);
     if (stored_task == byTaskId_.end() && queue_.size() >= capacity_) {
         return {AssignTaskStatus::BUSY, std::nullopt};
     }
 
-    auto [entry, inserted] = byTaskId_.try_emplace(task.task_id, task);
+    auto [entry, inserted] = byTaskId_.try_emplace(task->task_id, task);
     if (!inserted) {
-        if (entry->second.attempt == task.attempt) {
+        if (entry->second->attempt == task->attempt) {
             return {AssignTaskStatus::SUCCESS, std::nullopt};
         }
-        std::cerr << "Worker queue rejected task " << task.task_id
-                  << " attempt " << task.attempt
-                  << " (accepted attempt " << entry->second.attempt << ")\n";
-        return {AssignTaskStatus::ATTEMPT_CONFLICT, entry->second.attempt};
+        std::cerr << "Worker queue rejected task " << task->task_id
+                  << " attempt " << task->attempt
+                  << " (accepted attempt " << entry->second->attempt << ")\n";
+        return {AssignTaskStatus::ATTEMPT_CONFLICT, entry->second->attempt};
     }
 
     try {
-        queue_.push_back(task.task_id);
+        queue_.push_back(task->task_id);
     } catch (...) {
         byTaskId_.erase(entry);
         throw;
@@ -32,7 +32,16 @@ EnqueueResult WorkerQueue::enqueue(Task& task) {
     return {AssignTaskStatus::SUCCESS, std::nullopt};
 }
 
-Task WorkerQueue::poll() {
+void WorkerQueue::cancel_task(const std::string& task_id) {
+    std::unique_lock lock(mutex_);
+    auto task = byTaskId_.find(task_id);
+    if (task == byTaskId_.end()) {
+        return;
+    }
+    task->second->is_cancelled->store(true);
+}
+
+std::shared_ptr<Task> WorkerQueue::poll() {
     std::unique_lock lock(mutex_);
 
     for (;;) {
@@ -46,7 +55,7 @@ Task WorkerQueue::poll() {
             continue;
         }
 
-        Task task = entry->second;
+        auto task = entry->second;
         queue_.pop_front();
         return task;
     }

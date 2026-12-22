@@ -48,7 +48,6 @@ void to_json(json& message, const AssignTaskRequest& request) {
         {"message_type", MessageType::AssignTaskRequest},
         {"task_id", request.identity.task_id},
         {"attempt", request.identity.attempt},
-        {"partition_count", request.partition_count},
     };
 
     if (const auto* map = std::get_if<MapAssignment>(&request.assignment)) {
@@ -91,6 +90,37 @@ void to_json(json& message, const RegisterWorker& registration) {
     };
 }
 
+void to_json(json& message, const TaskUpdate& update) {
+    message = {
+        {"message_type", MessageType::TaskUpdate},
+        {"task_id", update.identity.task_id},
+        {"attempt", update.identity.attempt},
+        {"worker_id", update.worker_id},
+        {"status", update.status}
+    };
+    if (update.error_message.has_value()) {
+        if (update.status != TaskStatus::FAILURE) {
+            throw std::invalid_argument("Error message can only exist on failure task updates");
+        }
+        message ["error_message"] = *update.error_message;
+    }
+    if (update.output_path.has_value()) {
+        if (update.status == TaskStatus::FAILURE) {
+            throw std::invalid_argument("Failed tasks should not have output paths");
+        }
+        message["output_path"] = *update.output_path;
+    } else if (update.status != TaskStatus::FAILURE) {
+        throw std::invalid_argument("Successful and already completed tasks must specify output path");
+    }
+}
+
+void to_json(json& message, const CancelTaskRequest& cancel) {
+    message = {
+        {"message_type", MessageType::CancelTaskRequest},
+        {"task_id", cancel.task_id}
+    };
+}
+
 void from_json(const json& message, AssignTaskRequest& request) {
     if (read_message_type(message) != MessageType::AssignTaskRequest) {
         throw std::invalid_argument("Expected an assign task request");
@@ -103,7 +133,6 @@ void from_json(const json& message, AssignTaskRequest& request) {
         const auto& location = read_required_string(message, "location");
         request = {
             std::move(identity),
-            read_integer<int>(message, "partition_count"),
             MapAssignment{
                 location,
                 read_integer<std::uintmax_t>(message, "offset"),
@@ -115,7 +144,6 @@ void from_json(const json& message, AssignTaskRequest& request) {
     case TaskType::Reduce:
         request = {
             std::move(identity),
-            read_integer<int>(message, "partition_count", 1),
             ReduceAssignment{read_integer<int>(message, "partition")},
         };
         return;
@@ -168,4 +196,57 @@ void from_json(const json& message, RegisterWorker& registration) {
         message.at("worker_id").get<std::string>(),
         read_integer<int>(message, "capacity"),
     };
+}
+
+void from_json(const json& message, TaskUpdate& update) {
+    if (read_message_type(message) != MessageType::TaskUpdate) {
+        throw std::invalid_argument("Expected a task pudate message");
+    }
+
+    const int raw_status = read_integer<int>(message, "status");
+
+    switch (raw_status) {
+    case static_cast<int>(TaskStatus::SUCCESS):
+    case static_cast<int>(TaskStatus::FAILURE):
+    case static_cast<int>(TaskStatus::ALREADY_COMMITTED):
+        break;
+    default:
+        throw std::invalid_argument("Unknown task status: " +
+                                    std::to_string(raw_status));
+    }
+    auto status = static_cast<TaskStatus>(raw_status);
+
+    std::optional<std::string> error_message;
+    if (message.contains("error_message") && !message.at("error_message").is_null()) {
+        if (status != TaskStatus::FAILURE) {
+            throw std::invalid_argument("Error message is only valid for failed attempts");
+        }
+        error_message = message.at("error_message");
+    }
+    
+    std::optional<std::string> output_path;
+    if (message.contains("output_path") && !message.at("output_path").is_null()) {
+        if (status == TaskStatus::FAILURE) {
+            throw std::invalid_argument("Failed tasks should not have output paths");
+        }
+        output_path = message.at("output_path");
+    } else if (status != TaskStatus::FAILURE) {
+        throw std::invalid_argument("Successful and completed tasks must specify an output path");
+    }
+
+    auto id = message.get<AssignTaskIdentity>();
+    update = {
+        std::move(id),
+        status,
+        message.at("worker_id"),
+        std::move(error_message),
+        output_path
+    };
+}
+
+void from_json(const json& message, CancelTaskRequest& cancel) {
+    if (read_message_type(message) != MessageType::CancelTaskRequest) {
+         throw std::invalid_argument("Expected a cancel task message");
+    }
+    cancel = {read_required_string(message, "task_id")};
 }
