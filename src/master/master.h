@@ -63,6 +63,7 @@ public:
 
     std::size_t pending_map_task_count() const noexcept;
     std::size_t failed_map_task_count() const noexcept;
+    std::uintmax_t completed_map_task_count() const noexcept;
     const MapTask* find_map_task(const std::string& task_id) const;
     const WorkerState* find_worker_state(const std::string& worker_id) const;
     std::uint16_t listening_port() const;
@@ -92,6 +93,7 @@ private:
                             const nlohmann::json& message);
     void handle_task_failure(MapTask& task, WorkerState& worker);
     void dispatch_map_tasks();
+    void broadcast_task_completion(MapTask& task);
     bool should_assign(const std::string& task_id);
     void async_terminate(std::shared_ptr<boost::process::v2::process> child,
         std::function<void(boost::system::error_code)> on_complete);

@@ -103,6 +103,10 @@ std::size_t Master::failed_map_task_count() const noexcept {
     return failed_map_tasks_.size();
 }
 
+std::uintmax_t Master::completed_map_task_count() const noexcept {
+    return map_tasks_completed_;
+}
+
 const Master::MapTask* Master::find_map_task(const std::string& task_id) const {
     const auto task = byTaskId_.find(task_id);
     return task == byTaskId_.end() ? nullptr : &task->second;
@@ -202,6 +206,9 @@ void Master::handle_task_timeout(const std::string& attempt_id, const std::strin
         const auto assignment = worker->second.pending.find(task_id);
         if (assignment != worker->second.pending.end() && assignment->second == attempt.attempt) {
             if (attempt.retry < MAX_RETRIES_) {
+                if (completed_tasks_.count(task_id)) {
+                    return;
+                }
                 assign_task(attempt, task_id);
                 std::cout << "Retrying attempt " << attempt_id << std::endl;
             } else {
@@ -403,6 +410,7 @@ void Master::handle_assign_task_response(const std::shared_ptr<Connection>& conn
             --task->second.state.assigned;
             if (fs::is_directory(expected_path)) {
                 if (completed_tasks_.insert(task_id).second) {
+                    broadcast_task_completion(task->second);
                     map_tasks_completed_++; 
                     task->second.state.workers.clear();
                     failed_map_tasks_.erase(task_id);
@@ -467,6 +475,7 @@ void Master::handle_task_update(const std::shared_ptr<map_reduce::Connection>& c
             return;
         }
         if (completed_tasks_.insert(update.identity.task_id).second) {
+            broadcast_task_completion(task->second);
             ++map_tasks_completed_;
             task->second.state.workers.clear();
             failed_map_tasks_.erase(update.identity.task_id);
@@ -502,6 +511,7 @@ void Master::handle_task_failure(MapTask& task, WorkerState& worker) {
     const auto expected_path = output_root_ / task.task_id;
     if (fs::is_directory(expected_path)) {
         if (completed_tasks_.insert(task.task_id).second) {
+            broadcast_task_completion(task);
             map_tasks_completed_++; 
             task.state.workers.clear();
             failed_map_tasks_.erase(task.task_id);
@@ -510,6 +520,23 @@ void Master::handle_task_failure(MapTask& task, WorkerState& worker) {
         failed_map_tasks_.insert(task.task_id);
     }
     ready_workers_.insert(worker.worker_id);
+}
+
+void Master::broadcast_task_completion(MapTask& task) {
+    std::cout << "Broadcasting task " << task.task_id << " completion" << std::endl;
+    json cancel_request = CancelTaskRequest {
+            task.task_id
+    };
+    for (const auto& worker_id : task.state.workers) {
+        auto worker = byWorkerId_.find(worker_id);
+        if (worker == byWorkerId_.end()) {
+            std::cout << "Worker " << worker_id <<" for completed task does not exist" << std::endl;
+            continue;
+        }
+        if (worker->second.pending.count(task.task_id) || worker->second.current_work.count(task.task_id)) {
+            worker->second.connection->send(cancel_request.dump());
+        }
+    }
 }
 
 void Master::parse_message(const std::shared_ptr<Connection>& connection, std::string_view data) {

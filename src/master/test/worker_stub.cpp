@@ -38,10 +38,14 @@ void WorkerStub::disconnect() {
 void WorkerStub::parse_message(std::shared_ptr<map_reduce::Connection>& connection, std::string_view& data) {
     try {
         const json j = json::parse(data);
-        if (read_message_type(j) != MessageType::AssignTaskRequest) {
+        const MessageType type = read_message_type(j);
+        if (type == MessageType::AssignTaskRequest) {
+            handle_assign_task(connection, j);
+        } else if (type == MessageType::CancelTaskRequest) {
+            finished_tasks_.insert(j.get<CancelTaskRequest>().task_id);
+        } else {
             throw std::invalid_argument("Unexpected message type received by worker stub");
         }
-        handle_assign_task(connection, j);
     } catch (const json::parse_error& error) {
         std::cerr << "parse error at byte " << error.byte << '\n';
         throw;
@@ -56,7 +60,10 @@ void WorkerStub::handle_assign_task(std::shared_ptr<map_reduce::Connection>& con
     j.get_to(request);
     const bool accepted = dist_(gen_) < assign_success_rate_;
     if (accepted) {
-        recieved_assignments_.emplace(request.identity.task_id, request.identity.attempt);
+        const auto finished = finished_attempts_.find(request.identity.task_id);
+        if (finished == finished_attempts_.end() || finished->second != request.identity.attempt) {
+            recieved_assignments_.emplace(request.identity.task_id, request.identity.attempt);
+        }
         if (mode_ == Mode::RESPONDING) {
             const json response = AssignTaskResponse {
                 request.identity,
@@ -81,6 +88,45 @@ void WorkerStub::handle_assign_task(std::shared_ptr<map_reduce::Connection>& con
 
 const std::unordered_map<std::string, int> WorkerStub::recieved_assignments() const {
     return recieved_assignments_;
+}
+
+const std::unordered_set<std::string>& WorkerStub::finished_tasks() const {
+    return finished_tasks_;
+}
+
+void WorkerStub::complete_task(const std::string& task_id, const boost::filesystem::path& output_path) {
+    const auto status = finished_tasks_.count(task_id) ? TaskStatus::ALREADY_COMMITTED : TaskStatus::SUCCESS;
+    report_task_update(task_id, status, output_path.string());
+    finished_tasks_.insert(task_id);
+}
+
+void WorkerStub::fail_task(const std::string& task_id) {
+    report_task_update(task_id, TaskStatus::FAILURE, std::nullopt);
+}
+
+void WorkerStub::report_task_update(const std::string& task_id, TaskStatus status,
+                                    std::optional<std::string> output_path) {
+    // Keep the attempt identity for repeated reports. Use a valid attempt for unassigned tasks.
+    int attempt = 1;
+    const auto assigned = recieved_assignments_.find(task_id);
+    if (assigned != recieved_assignments_.end()) {
+        attempt = assigned->second;
+    } else if (const auto finished = finished_attempts_.find(task_id); finished != finished_attempts_.end()) {
+        attempt = finished->second;
+    }
+
+    const json update = TaskUpdate{
+        {task_id, attempt},
+        status,
+        worker_id_,
+        std::nullopt,
+        output_path
+    };
+    connection_->send(update.dump());
+    if (assigned != recieved_assignments_.end()) {
+        finished_attempts_.insert_or_assign(task_id, attempt);
+        recieved_assignments_.erase(assigned);
+    }
 }
 
 const std::string WorkerStub::get_worker_id() const {
