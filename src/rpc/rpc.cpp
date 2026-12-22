@@ -114,6 +114,13 @@ void to_json(json& message, const TaskUpdate& update) {
     }
 }
 
+void to_json(json& message, const CancelTaskRequest& cancel) {
+    message = {
+        {"message_type", MessageType::CancelTaskRequest},
+        {"task_id", cancel.task_id}
+    };
+}
+
 void from_json(const json& message, AssignTaskRequest& request) {
     if (read_message_type(message) != MessageType::AssignTaskRequest) {
         throw std::invalid_argument("Expected an assign task request");
@@ -235,4 +242,11 @@ void from_json(const json& message, TaskUpdate& update) {
         std::move(error_message),
         output_path
     };
+}
+
+void from_json(const json& message, CancelTaskRequest& cancel) {
+    if (read_message_type(message) != MessageType::CancelTaskRequest) {
+         throw std::invalid_argument("Expected a cancel task message");
+    }
+    cancel = {read_required_string(message, "task_id")};
 }

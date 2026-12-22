@@ -365,4 +365,43 @@ TEST(TaskUpdateTest, RejectsIncorrectMessageTypeAndInvalidIdentifiers) {
     EXPECT_THROW(message.get<TaskUpdate>(), json::type_error);
 }
 
+const json cancel_task_message = json::parse(R"({
+    "message_type": 5,
+    "task_id": "map_task_7"
+})");
+
+TEST(CancelTaskRequestTest, RoundTripsWithOnlyMessageTypeAndTaskId) {
+    EXPECT_EQ(read_message_type(cancel_task_message), MessageType::CancelTaskRequest);
+    const auto request = cancel_task_message.get<CancelTaskRequest>();
+    EXPECT_EQ(request.task_id, "map_task_7");
+    EXPECT_EQ(json(request), cancel_task_message);
+}
+
+TEST(CancelTaskRequestTest, RejectsMissingRequiredFields) {
+    for (const auto* field : {"message_type", "task_id"}) {
+        SCOPED_TRACE(field);
+        auto message = cancel_task_message;
+        message.erase(field);
+        EXPECT_THROW(message.get<CancelTaskRequest>(), json::out_of_range);
+    }
+}
+
+TEST(CancelTaskRequestTest, RejectsIncorrectOrMalformedMessageType) {
+    auto message = cancel_task_message;
+    for (const auto& type : {json(4), json(99), json("5"), json(5.0), json(nullptr)}) {
+        SCOPED_TRACE(type.dump());
+        message["message_type"] = type;
+        EXPECT_THROW(message.get<CancelTaskRequest>(), std::invalid_argument);
+    }
+}
+
+TEST(CancelTaskRequestTest, RejectsEmptyOrNonStringTaskId) {
+    auto message = cancel_task_message;
+    for (const auto& id : {json(""), json(nullptr), json(7), json(false), json::array(), json::object()}) {
+        SCOPED_TRACE(id.dump());
+        message["task_id"] = id;
+        EXPECT_THROW(message.get<CancelTaskRequest>(), std::invalid_argument);
+    }
+}
+
 }  // namespace

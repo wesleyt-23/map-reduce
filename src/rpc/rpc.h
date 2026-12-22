@@ -12,6 +12,7 @@ enum class MessageType {
     AssignTaskResponse = 2,
     RegisterWorker = 3,
     TaskUpdate = 4,
+    CancelTaskRequest = 5,
 };
 struct MessageHeader {
     std::string message_id;
@@ -57,6 +58,10 @@ struct AssignTaskResponse  {
     std::optional<int> stored_attempt;
 };
 
+struct CancelTaskRequest {
+    std::string task_id;
+};
+
 struct RegisterWorker {
     std::string worker_id;
     int capacity;
@@ -80,7 +85,8 @@ using Payload = std::variant<
     AssignTaskRequest,
     AssignTaskResponse,
     RegisterWorker,
-    TaskUpdate
+    TaskUpdate,
+    CancelTaskRequest
 >;
 struct Message {
     MessageHeader header;
@@ -93,7 +99,9 @@ void to_json(nlohmann::json& message, const AssignTaskRequest& request);
 void to_json(nlohmann::json& message, const AssignTaskResponse& response);
 void to_json(nlohmann::json& message, const RegisterWorker& registration);
 void to_json(nlohmann::json& message, const TaskUpdate& update);
+void to_json(nlohmann::json& message, const CancelTaskRequest& cancel);
 void from_json(const nlohmann::json& message, AssignTaskRequest& request);
 void from_json(const nlohmann::json& message, AssignTaskResponse& response);
 void from_json(const nlohmann::json& message, RegisterWorker& registration);
 void from_json(const nlohmann::json& message, TaskUpdate& update);
+void from_json(const nlohmann::json& message, CancelTaskRequest& cancel);
