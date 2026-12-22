@@ -3,6 +3,7 @@
 #include <boost/asio/connect.hpp>
 #include <iostream>
 #include <random>
+#include <stdexcept>
 
 WorkerStub::WorkerStub(std::string& master_host, unsigned short master_port, std::string& worker_id,
                         int capacity, double success_rate, boost::asio::io_context& io,
@@ -35,21 +36,18 @@ void WorkerStub::disconnect() {
 }
 
 void WorkerStub::parse_message(std::shared_ptr<map_reduce::Connection>& connection, std::string_view& data) {
-    std::string string_data(data);
     try {
-        json j = json::parse(string_data);
-        if (j.contains("message_type")) {
-            MessageType type = j["message_type"];
-            if (type == MessageType::AssignTaskRequest) {
-                handle_assign_task(connection, j);
-            }
-        } else {
-            throw std::runtime_error("invalid message");
+        const json j = json::parse(data);
+        if (read_message_type(j) != MessageType::AssignTaskRequest) {
+            throw std::invalid_argument("Unexpected message type received by worker stub");
         }
-    } catch (json::parse_error& ex) {
-        std::cerr << "parse error at byte " << ex.byte << std::endl;
-    } catch (const std::runtime_error& e) {
-        std::cerr << "Runtime error: " << e.what() << '\n';
+        handle_assign_task(connection, j);
+    } catch (const json::parse_error& error) {
+        std::cerr << "parse error at byte " << error.byte << '\n';
+        throw;
+    } catch (const std::exception& error) {
+        std::cerr << "Runtime error: " << error.what() << '\n';
+        throw;
     }
 }
 
@@ -58,7 +56,7 @@ void WorkerStub::handle_assign_task(std::shared_ptr<map_reduce::Connection>& con
     j.get_to(request);
     const bool accepted = dist_(gen_) < assign_success_rate_;
     if (accepted) {
-        recieved_assignments_.insert(request.identity.task_id);
+        recieved_assignments_.emplace(request.identity.task_id, request.identity.attempt);
         if (mode_ == Mode::RESPONDING) {
             const json response = AssignTaskResponse {
                 request.identity,
@@ -81,7 +79,7 @@ void WorkerStub::handle_assign_task(std::shared_ptr<map_reduce::Connection>& con
     }
 }
 
-const std::unordered_set<std::string> WorkerStub::recieved_assignments() const {
+const std::unordered_map<std::string, int> WorkerStub::recieved_assignments() const {
     return recieved_assignments_;
 }
 

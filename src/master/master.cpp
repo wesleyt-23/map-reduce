@@ -4,6 +4,7 @@
 #include "src/rpc/rpc.h"
 
 #include <boost/filesystem/operations.hpp>
+#include <boost/filesystem/exception.hpp>
 #include <boost/system/system_error.hpp>
 #include <nlohmann/json.hpp>
 
@@ -256,7 +257,7 @@ void Master::handle_disconnect(std::shared_ptr<map_reduce::Connection> connectio
                 task->second.state.workers.erase(*(worker_id));
             }
         }
-        for (const auto& task_id : byWorkerId_[id].current_work) {
+        for (const auto& [task_id, attempt_number] : byWorkerId_[id].current_work) {
             auto task = byTaskId_.find(task_id);
             if (task == byTaskId_.end()) {
                 std::cerr << "Task assigned to worker " << *(worker_id)
@@ -381,7 +382,7 @@ void Master::handle_assign_task_response(const std::shared_ptr<Connection>& conn
             throw std::invalid_argument("Unrecognized assign task response status");
         }
         if (status == AssignTaskStatus::SUCCESS) {
-            stored_worker->second.current_work.insert(task_id);
+            stored_worker->second.current_work.emplace(task_id, attempt);
         }
         attempt_state.timer->cancel();
         stored_worker->second.pending.erase(task_id);
@@ -389,15 +390,24 @@ void Master::handle_assign_task_response(const std::shared_ptr<Connection>& conn
         if (status == AssignTaskStatus::BUSY) {
             bool was_in_queue = should_assign(task_id);
             --task->second.state.assigned;
+            task->second.state.workers.erase(worker_id);
+            stored_worker->second.assigned_tasks.erase(task_id);
             if (!was_in_queue && should_assign(task_id)) {
                 map_tasks_.push_back(task_id);
             }
             dispatch_map_tasks();
         } else if (status == AssignTaskStatus::UNKNOWN_FAILURE) {
             std::cout<< "Assign task for " << task_id << " failed" << std::endl;
+            const auto expected_path = output_root_ / task_id;
             ++task->second.state.failures;
             --task->second.state.assigned;
-            if (task->second.state.failures == MAX_CONCURRENT_WORKERS) {
+            if (fs::is_directory(expected_path)) {
+                if (completed_tasks_.insert(task_id).second) {
+                    map_tasks_completed_++; 
+                    task->second.state.workers.clear();
+                    failed_map_tasks_.erase(task_id);
+                }
+            } else if (!completed_tasks_.count(task_id) && task->second.state.failures == MAX_CONCURRENT_WORKERS) {
                 failed_map_tasks_.insert(task_id);
             }
         }
@@ -405,18 +415,107 @@ void Master::handle_assign_task_response(const std::shared_ptr<Connection>& conn
             ready_workers_.insert(worker_id);
             dispatch_map_tasks();
         }
+    } catch (const fs::filesystem_error&) {
+        throw;
     } catch (...) {
-        std::cerr<< "Failed to parse assign task response: " << message.dump() << std::endl;
+        std::cerr << "Failed to parse assign task response: " << message.dump() << std::endl;
+        throw;
     }
+}
+
+void Master::handle_task_update(const std::shared_ptr<map_reduce::Connection>& connection, const nlohmann::json& message) {
+    TaskUpdate update;
+    message.get_to(update);
+    std::cout<< "Recieved task update from worker " << update.worker_id << " for task " << update.identity.task_id
+        << " attempt " << update.identity.attempt << std::endl;
+    auto task = byTaskId_.find(update.identity.task_id);
+    if (task == byTaskId_.end()) {
+        std::cerr << "Handle task update failed because task " << update.identity.task_id
+            << " does not exist" << std::endl;
+        connection->close();
+        return;
+    }
+    auto worker_state = byWorkerId_.find(update.worker_id);
+    if (worker_state == byWorkerId_.end()) {
+        std::cerr << "Handle task update failed because worker " << update.worker_id << " doesn't exist" << std::endl;
+        connection->close();
+        return;
+    }
+    if (connection != worker_state->second.connection) {
+        std::cerr << "Handle task update failed because worker " << update.worker_id << " has different connection" << std::endl;
+        connection->close();
+        return;
+    }
+    if (update.status == TaskStatus::SUCCESS || update.status == TaskStatus::ALREADY_COMMITTED) {
+        if (!update.output_path.has_value()) {
+            std::cerr << "Handle task update failed because successful update did not specify output path" << std::endl;
+            return;
+        }
+        const auto expected_path = output_root_ / update.identity.task_id;
+        if (expected_path != *update.output_path) {
+            std::cerr << "Output path was " << *update.output_path << " but was expected to be "
+                << expected_path << std::endl;
+            handle_task_failure(task->second, worker_state->second);
+            dispatch_map_tasks();
+            return;
+        }
+        const boost::filesystem::path path(*update.output_path);
+        if (!fs::is_directory(path)) {
+            std::cerr << "Handle task update failed because output path does not exist" << std::endl;
+            handle_task_failure(task->second, worker_state->second);
+            dispatch_map_tasks();
+            return;
+        }
+        if (completed_tasks_.insert(update.identity.task_id).second) {
+            ++map_tasks_completed_;
+            task->second.state.workers.clear();
+            failed_map_tasks_.erase(update.identity.task_id);
+        }
+        auto stored_task_attempt = worker_state->second.current_work.find(update.identity.task_id);
+        if (stored_task_attempt == worker_state->second.current_work.end()) {
+            std::cout << "Warning: Task " << update.identity.task_id << " was not assigned to worker "
+                << update.worker_id << std::endl;
+        } else {
+            if (stored_task_attempt->second != update.identity.attempt) {
+                std::cout << "Warning: Attempt given to worker " << update.worker_id << " was " << stored_task_attempt->second
+                << " but " << update.identity.attempt << " was recieved" << std::endl; 
+            }
+            worker_state->second.current_work.erase(stored_task_attempt);
+            worker_state->second.assigned_tasks.erase(update.identity.task_id);
+            worker_state->second.finished.push_back(update.identity.task_id);
+            ready_workers_.insert(update.worker_id);
+            task->second.state.assigned--;
+        }
+    } else {
+        handle_task_failure(task->second, worker_state->second);
+    }
+    dispatch_map_tasks();
+}
+
+void Master::handle_task_failure(MapTask& task, WorkerState& worker) {
+    std::cout<< "Handling attempt failure for " << task.task_id  << std::endl;
+    if (worker.current_work.erase(task.task_id) == 0) {
+        return;
+    }
+    ++task.state.failures;
+    --task.state.assigned;
+    const auto expected_path = output_root_ / task.task_id;
+    if (fs::is_directory(expected_path)) {
+        if (completed_tasks_.insert(task.task_id).second) {
+            map_tasks_completed_++; 
+            task.state.workers.clear();
+            failed_map_tasks_.erase(task.task_id);
+        }
+    } else if (!completed_tasks_.count(task.task_id) && task.state.failures == MAX_CONCURRENT_WORKERS) {
+        failed_map_tasks_.insert(task.task_id);
+    }
+    ready_workers_.insert(worker.worker_id);
 }
 
 void Master::parse_message(const std::shared_ptr<Connection>& connection, std::string_view data) {
     try {
         const json j = json::parse(data);
-        if (!j.contains("message_type")) {
-            throw std::runtime_error("invalid message");
-        }
-        const MessageType type = j["message_type"];
+        const MessageType type = read_message_type(j);
         if (type == MessageType::RegisterWorker) {
             const auto registration = j.get<RegisterWorker>();
             std::cout << "RECEIVED WORKER REGISTER FROM " << registration.worker_id
@@ -424,11 +523,19 @@ void Master::parse_message(const std::shared_ptr<Connection>& connection, std::s
             register_worker(registration.worker_id, registration.capacity, connection);
         } else if (type == MessageType::AssignTaskResponse) {
             handle_assign_task_response(connection, j);
+        } else if (type == MessageType::TaskUpdate) {
+            handle_task_update(connection, j);
+        } else {
+            throw std::invalid_argument("Unexpected message type received by master");
         }
     } catch (const json::parse_error& error) {
         std::cerr << "parse error at byte " << error.byte << '\n';
+        throw;
+    } catch (const fs::filesystem_error&) {
+        throw;
     } catch (const std::exception& error) {
         std::cerr << "Runtime error: " << error.what() << '\n';
+        throw;
     }
 }
 

@@ -43,7 +43,7 @@ public:
         std::shared_ptr<map_reduce::Connection> connection;
         std::size_t capacity;
         std::unordered_map<std::string, int> pending;
-        std::unordered_set<std::string> current_work;
+        std::unordered_map<std::string, int> current_work;
         std::vector<std::string> finished;
         std::unordered_set<std::string> assigned_tasks;
     };
@@ -88,6 +88,9 @@ private:
     void handle_disconnect(std::shared_ptr<map_reduce::Connection> connection);
     void handle_assign_task_response(const std::shared_ptr<map_reduce::Connection>& connection,
                                      const nlohmann::json& message);
+    void handle_task_update(const std::shared_ptr<map_reduce::Connection>& connection,
+                            const nlohmann::json& message);
+    void handle_task_failure(MapTask& task, WorkerState& worker);
     void dispatch_map_tasks();
     bool should_assign(const std::string& task_id);
     void async_terminate(std::shared_ptr<boost::process::v2::process> child,

@@ -6,7 +6,7 @@
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/ip/tcp.hpp>
 #include <random>
-#include <unordered_set>
+#include <unordered_map>
 
 using nlohmann::json;
 
@@ -18,7 +18,7 @@ public:
     };
     WorkerStub(std::string& master_host, unsigned short master_port, std::string& worker_id, int capacity,
         double success_rate, boost::asio::io_context& io, Mode mode);
-    const std::unordered_set<std::string> recieved_assignments() const;
+    const std::unordered_map<std::string, int> recieved_assignments() const;
     const std::string get_worker_id() const;
     std::size_t capacity() const;
     void disconnect();
@@ -30,7 +30,7 @@ private:
     const double assign_success_rate_;
     boost::asio::io_context& io_;
     std::shared_ptr<map_reduce::Connection> connection_;
-    std::unordered_set<std::string> recieved_assignments_;
+    std::unordered_map<std::string, int> recieved_assignments_;
     std::mt19937 gen_;
     std::uniform_real_distribution<double> dist_{0.0, 1.0};
     Mode mode_;

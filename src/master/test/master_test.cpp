@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 #include <sstream>
@@ -184,7 +185,7 @@ protected:
     }
     ::testing::AssertionResult assert_assignment_equality(int workers_per_task) {
         std::ostringstream errors;
-        std::unordered_map<std::string, int> all_worker_tasks;
+        std::unordered_map<std::string, std::unordered_set<int>> all_worker_attempts;
         for (const auto& [id, worker] : workers_) {
             const auto* state = master_->find_worker_state(id);
             if (state == nullptr) {
@@ -192,10 +193,14 @@ protected:
                 continue;
             }
 
-            const std::unordered_set<std::string> worker_tasks = worker->recieved_assignments();
+            const auto worker_tasks = worker->recieved_assignments();
             const auto& assigned = state->current_work;
-            for (const auto& task_id : worker_tasks) {
-                if (++all_worker_tasks[task_id] > workers_per_task) {
+            for (const auto& [task_id, attempt] : worker_tasks) {
+                auto& attempts = all_worker_attempts[task_id];
+                if (!attempts.insert(attempt).second) {
+                    errors << "Task " << task_id << " has duplicate attempt " << attempt << std::endl;
+                }
+                if (attempts.size() > static_cast<std::size_t>(workers_per_task)) {
                     errors << "Task " << task_id << " has too many workers" << std::endl;
                 }
                 const auto* task = master_->find_map_task(task_id);
@@ -209,7 +214,7 @@ protected:
                 }
             }
             if (worker_tasks != assigned) {
-                errors << "Assignment mismatch for worker " << id << std::endl;
+                errors << "Task or attempt mismatch for worker " << id << std::endl;
             }
         }
         std::string details = errors.str();
@@ -217,6 +222,16 @@ protected:
             return ::testing::AssertionSuccess();
         }
         return ::testing::AssertionFailure() << details;
+    }
+    void assert_reassigned_attempts(const std::unordered_map<std::string, int>& original,
+                                    const std::unordered_map<std::string, int>& replacement) {
+        ASSERT_EQ(original.size(), replacement.size());
+        for (const auto& [task_id, attempt] : original) {
+            SCOPED_TRACE(task_id);
+            const auto reassigned = replacement.find(task_id);
+            ASSERT_NE(reassigned, replacement.end());
+            EXPECT_GT(reassigned->second, attempt);
+        }
     }
     ::testing::AssertionResult assert_under_assignment_capacity() {
         std::ostringstream errors;
@@ -510,6 +525,10 @@ TEST_F(MasterStartupTest, DisconectingWorker1) {
     ASSERT_TRUE(assert_assignment_equality(1));
     ASSERT_EQ(master().pending_map_task_count(), 0u);
 
+    const auto* original_worker = master().find_worker_state(worker_id);
+    ASSERT_NE(original_worker, nullptr);
+    const auto original_attempts = original_worker->current_work;
+    EXPECT_EQ(original_attempts.at("map_task_0"), 1);
     disconnect_worker(worker_id);
     ASSERT_TRUE(assert_worker_disconnected(worker_id));
     ASSERT_TRUE(assert_pending_task_update(1u));
@@ -520,6 +539,10 @@ TEST_F(MasterStartupTest, DisconectingWorker1) {
     ASSERT_TRUE(assert_no_more_receipts());
     ASSERT_TRUE(assert_assignment_equality(1));
     ASSERT_EQ(master().pending_map_task_count(), 0u);
+    const auto* replacement_worker = master().find_worker_state(worker_id);
+    ASSERT_NE(replacement_worker, nullptr);
+    assert_reassigned_attempts(original_attempts, replacement_worker->current_work);
+    EXPECT_EQ(replacement_worker->current_work.at("map_task_0"), 2);
     EXPECT_EQ(master().failed_map_task_count(), 0u);
 }
 
@@ -559,7 +582,7 @@ TEST_F(MasterStartupTest, DisconectingWorker2) {
     ASSERT_TRUE(assert_no_more_receipts());
     ASSERT_TRUE(assert_assignment_equality(2));
     ASSERT_EQ(master().pending_map_task_count(), 0u);
-    ASSERT_EQ(worker_a_assignments, worker_c.recieved_assignments());
+    assert_reassigned_attempts(worker_a_assignments, worker_c.recieved_assignments());
     const auto* task = master().find_map_task(task_id);
     ASSERT_NE(task, nullptr);
     EXPECT_EQ(task->state.workers, (std::unordered_set<std::string>{b, c}));
@@ -594,7 +617,7 @@ TEST_F(MasterStartupTest, NotRespondingWorker) {
     ASSERT_TRUE(assert_no_more_receipts());
     ASSERT_TRUE(assert_assignment_equality(1));
     ASSERT_EQ(master().pending_map_task_count(), 0u);
-    ASSERT_EQ(worker_a_assignments, worker_c.recieved_assignments());
+    assert_reassigned_attempts(worker_a_assignments, worker_c.recieved_assignments());
     EXPECT_EQ(master().failed_map_task_count(), 0u);
 }
 
@@ -635,7 +658,7 @@ TEST_F(MasterStartupTest, NotRespondingWorker2) {
     ASSERT_TRUE(assert_no_more_receipts());
     ASSERT_TRUE(assert_assignment_equality(2));
     ASSERT_EQ(master().pending_map_task_count(), 0u);
-    ASSERT_EQ(worker_a_assignments, worker_c.recieved_assignments());
+    assert_reassigned_attempts(worker_a_assignments, worker_c.recieved_assignments());
     const auto* task = master().find_map_task(task_id);
     ASSERT_NE(task, nullptr);
     EXPECT_EQ(task->state.workers, (std::unordered_set<std::string>{b, c}));

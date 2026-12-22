@@ -214,39 +214,43 @@ void WorkerRuntime::parse_message(const std::shared_ptr<map_reduce::Connection>&
                                   std::string_view data) {
     try {
         const json message = json::parse(data);
-        if (read_message_type(message) == MessageType::AssignTaskRequest) {
-            handle_assign_task(connection, message);
+        if (read_message_type(message) != MessageType::AssignTaskRequest) {
+            throw std::invalid_argument("Unexpected message type received by worker");
         }
+        handle_assign_task(connection, message);
     } catch (const json::parse_error& error) {
         std::cerr << "Worker " << worker_id_ << " could not parse JSON at byte " << error.byte << '\n';
+        throw;
     } catch (const std::exception& error) {
         std::cerr << "Worker " << worker_id_ << " could not handle message (" << error.what() << ")\n";
+        throw;
     }
 }
 
 void WorkerRuntime::handle_assign_task(const std::shared_ptr<map_reduce::Connection>& connection,
                                        const json& message) {
-    AssignTaskRequest request{};
-    EnqueueResult result;
     try {
-        message.get_to(request);
+        const auto request = message.get<AssignTaskRequest>();
         std::cout << "WORKER " << worker_id_ << " RECEIVED TASK " << request.identity.task_id
                   << " ATTEMPT " << request.identity.attempt << std::endl;
         Task task = make_queued_task(request, num_partitions_);
-        result = queue_.enqueue(task);
-    } catch (const std::exception& error) {
-        // A rejection can only be matched to a request with a valid task ID and attempt.
-        request.identity = message.get<AssignTaskIdentity>();
-        std::cerr << "Worker " << worker_id_ << " rejected task " << request.identity.task_id
-                  << " attempt " << request.identity.attempt << " (" << error.what() << ")\n";
-        result = {AssignTaskStatus::UNKNOWN_FAILURE, std::nullopt};
-    }
+        EnqueueResult result;
+        try {
+            result = queue_.enqueue(task);
+        } catch (const std::exception& error) {
+            std::cerr << "Worker " << worker_id_ << " rejected task " << request.identity.task_id
+                      << " attempt " << request.identity.attempt << " (" << error.what() << ")\n";
+            result = {AssignTaskStatus::UNKNOWN_FAILURE, std::nullopt};
+        }
 
-    const json response = AssignTaskResponse {
-        request.identity,
-        worker_id_,
-        result.status,
-        result.attempt
-    };
-    connection->send(response.dump());
+        const json response = AssignTaskResponse {
+            request.identity,
+            worker_id_,
+            result.status,
+            result.attempt
+        };
+        connection->send(response.dump());
+    } catch (...) {
+        throw;
+    }
 }
