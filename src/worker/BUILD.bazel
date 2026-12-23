@@ -26,6 +26,7 @@ cc_library(
         ":worker_queue",
         ":map_task_writer",
         ":reduce_task_writer",
+        ":reduce_iterator",
         "@boost.filesystem//:boost.filesystem",
     ],
     visibility = ["//visibility:public"],
@@ -57,6 +58,19 @@ cc_library(
 )
 
 cc_library(
+    name = "reduce_iterator",
+    hdrs = ["reduce_iterator.h"],
+    srcs = ["reduce_iterator.cpp"],
+    copts = ["-std=c++17"],
+    deps = [
+        ":task_writer",
+        ":worker_queue",
+        "@boost.filesystem//:boost.filesystem",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
     name = "task_writer",
     hdrs = ["task_writer.h"],
     srcs = ["task_writer.cpp"],
@@ -75,6 +89,21 @@ cc_test(
     copts = ["-std=c++17"],
     deps = [
         ":task_writer",
+        "@boost.filesystem//:boost.filesystem",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "reduce_iterator_test",
+    size = "small",
+    srcs = ["test/reduce_iterator_test.cpp"],
+    copts = ["-std=c++17"],
+    deps = [
+        ":reduce_iterator",
+        ":map_task_writer",
+        ":worker_queue",
         "@boost.filesystem//:boost.filesystem",
         "@googletest//:gtest",
         "@googletest//:gtest_main",
