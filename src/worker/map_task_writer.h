@@ -7,11 +7,6 @@
 
 #include "src/worker/task_writer.h"
 
-struct EmitPair {
-    std::string key;
-    std::string value;
-};
-
 class MapTaskWriter : public TaskWriter {
 public:
     MapTaskWriter(int partitions, std::size_t buffer_threshold, Task& task, std::string& dir_path);

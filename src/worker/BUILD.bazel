@@ -25,6 +25,7 @@ cc_library(
         "@nlohmann_json//:json",
         ":worker_queue",
         ":map_task_writer",
+        ":reduce_task_writer",
         "@boost.filesystem//:boost.filesystem",
     ],
     visibility = ["//visibility:public"],
@@ -37,6 +38,19 @@ cc_library(
     copts = ["-std=c++17"],
     deps = [
         ":task_writer",
+        "@boost.filesystem//:boost.filesystem",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "reduce_task_writer",
+    hdrs = ["reduce_task_writer.h"],
+    srcs = ["reduce_task_writer.cpp"],
+    copts = ["-std=c++17"],
+    deps = [
+        ":task_writer",
+        ":worker_queue",
         "@boost.filesystem//:boost.filesystem",
     ],
     visibility = ["//visibility:public"],

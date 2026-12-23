@@ -10,6 +10,11 @@
 #include <string_view>
 #include <utility>
 
+struct EmitPair {
+    std::string key;
+    std::string value;
+};
+
 namespace task_writer {
 
 std::string encode(std::string_view key, std::string_view value);
