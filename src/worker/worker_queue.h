@@ -20,6 +20,7 @@ struct Task {
     std::optional<int> reduce_partition;
     std::optional<std::uintmax_t> offset = 0;
     std::optional<std::uintmax_t> end_offset = 0;
+    std::optional<std::vector<std::string>> map_tasks;
     std::shared_ptr<std::atomic_bool> is_cancelled 
         = std::make_shared<std::atomic_bool>(false);
 };

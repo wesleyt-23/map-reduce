@@ -28,14 +28,19 @@ Task make_queued_task(const AssignTaskRequest& request, int num_partitions) {
     if (const auto* map = std::get_if<MapAssignment>(&request.assignment)) {
         return {
             task_id, attempt, TaskType::Map, map->location,
-            std::nullopt, map->offset, map->end_offset,
+            std::nullopt, map->offset, map->end_offset, std::nullopt
         };
     }
-    const int partition = std::get<ReduceAssignment>(request.assignment).partition;
+    auto reduce = std::get<ReduceAssignment>(request.assignment);
+    const int partition = reduce.partition;
+    std::vector<std::string> map_tasks = std::move(reduce.map_tasks);
     if (partition >= num_partitions) {
         throw std::invalid_argument("Reduce partition is outside the configured range");
     }
-    return {task_id, attempt, TaskType::Reduce, std::nullopt, partition, std::nullopt, std::nullopt};
+    if (map_tasks.size() == 0) {
+        throw std::invalid_argument("Map task locations list is empty");
+    }
+    return {task_id, attempt, TaskType::Reduce, std::nullopt, partition, std::nullopt, std::nullopt, map_tasks};
 }
 
 }  // namespace
@@ -126,7 +131,7 @@ void WorkerRuntime::worker_thread() {
                 auto message = json(update).dump(
                     -1, ' ', false, json::error_handler_t::replace
                 );
-                if (message.size() > 4096 && update.error_message) {
+                if (message.size() > map_reduce::Connection::max_message_size && update.error_message) {
                     update.error_message.reset();
                     message = json(update).dump();
                 }

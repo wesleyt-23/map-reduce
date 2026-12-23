@@ -43,6 +43,10 @@ void Connection::read_header() {
             for (const char byte : self->header_buffer_) {
                 message_size = (message_size << 8) | static_cast<unsigned char>(byte);
             }
+            if (message_size > Connection::max_message_size) {
+                self->close();
+                return;
+            }
             self->read_buffer_.resize(message_size);
             self->read_message();
         }
@@ -82,7 +86,7 @@ void Connection::read_message() {
  */
 void Connection::send(std::string message) {
     std::size_t message_size = message.size();
-    if (message_size > 4096) {
+    if (message_size > max_message_size) {
         throw std::runtime_error("Message is too large");
     }
     std::string header;
