@@ -36,6 +36,18 @@ cc_library(
     srcs = ["map_task_writer.cpp"],
     copts = ["-std=c++17"],
     deps = [
+        ":task_writer",
+        "@boost.filesystem//:boost.filesystem",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "task_writer",
+    hdrs = ["task_writer.h"],
+    srcs = ["task_writer.cpp"],
+    copts = ["-std=c++17"],
+    deps = [
         ":worker_queue",
         "@boost.filesystem//:boost.filesystem",
     ],
