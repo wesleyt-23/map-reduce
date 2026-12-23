@@ -72,12 +72,10 @@ void MapTaskWriter::flush_partition(int partition) {
 
     boost::filesystem::ofstream file;
     file.exceptions(std::ios::failbit | std::ios::badbit);
-    file.open(partition_path(partition), std::ios::app);
+    file.open(partition_path(partition), std::ios::binary | std::ios::app);
 
     for (const auto& entry : buffer) {
-        file << entry.key.size() <<":" <<entry.key
-            << "\n" << entry.value.size()
-            << ":" << entry.value << "\n";
+        file << task_writer::encode(entry.key, entry.value);
     }
     file.close();
     buffer.clear();

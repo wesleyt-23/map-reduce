@@ -172,7 +172,37 @@ TEST_F(MapTaskWriterTest, LengthPrefixesPreserveDelimitersAndNullBytes) {
 
     ASSERT_TRUE(writer.publish());
     const std::string expected = "13:" + key + "\n5:" + value + "\n0:\n0:\n";
-    EXPECT_EQ(read_file(partition_path(published_directory(), 0)), expected);
+    const auto path = partition_path(published_directory(), 0);
+    EXPECT_EQ(read_file(path), expected);
+
+    fs::ifstream input(path, std::ios::binary);
+    input.exceptions(std::ios::failbit | std::ios::badbit);
+
+    const auto first = task_writer::decode(input);
+    ASSERT_TRUE(first.has_value());
+    EXPECT_EQ(first->first, key);
+    EXPECT_EQ(first->second, value);
+
+    const auto second = task_writer::decode(input);
+    ASSERT_TRUE(second.has_value());
+    EXPECT_TRUE(second->first.empty());
+    EXPECT_TRUE(second->second.empty());
+
+    EXPECT_FALSE(task_writer::decode(input).has_value());
+    EXPECT_FALSE(task_writer::decode(input).has_value());
+}
+
+TEST_F(MapTaskWriterTest, DecodeRejectsTruncatedPartitionRecord) {
+    const auto path = root_ / "truncated";
+    {
+        fs::ofstream file(path, std::ios::binary);
+        file << "1:k\n";
+        ASSERT_TRUE(file.good());
+    }
+
+    fs::ifstream input(path, std::ios::binary);
+    ASSERT_TRUE(input.is_open());
+    EXPECT_THROW(task_writer::decode(input), std::runtime_error);
 }
 
 TEST_F(MapTaskWriterTest, EmptyPairsTriggerAFlush) {

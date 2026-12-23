@@ -55,6 +55,19 @@ cc_library(
 )
 
 cc_test(
+    name = "task_writer_test",
+    size = "small",
+    srcs = ["test/task_writer_test.cpp"],
+    copts = ["-std=c++17"],
+    deps = [
+        ":task_writer",
+        "@boost.filesystem//:boost.filesystem",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
     name = "map_task_execution_test",
     size = "small",
     srcs = ["test/map_task_execution_test.cpp"],
