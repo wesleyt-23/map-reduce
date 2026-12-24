@@ -5,7 +5,7 @@ ReduceTaskWriter::ReduceTaskWriter(int partition, std::size_t buffer_size, std::
     :   TaskWriter(task, path),
         partition_(partition),
         buffer_capacity_(buffer_size),
-        path_(dir_path_ / ("part-" + std::to_string(partition_))) {
+        path_(dir_path_ / task.task_id) {
         if (partition < 0) {
             throw std::invalid_argument("Partition cannot be a negative number");
         }
@@ -23,7 +23,7 @@ ReduceTaskWriter::ReduceTaskWriter(int partition, std::size_t buffer_size, std::
         }
     }
 
-void ReduceTaskWriter::emit(std::string_view& key, std::string_view& value) {
+void ReduceTaskWriter::emit(std::string& key, std::string_view& value) {
     const std::string string_key{key};
     const std::string string_val{value};
     buffer_.push_back({string_key, string_val});

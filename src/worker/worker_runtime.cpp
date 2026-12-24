@@ -107,43 +107,44 @@ void WorkerRuntime::worker_thread() {
     while (true) {
         try {
             auto nextTask = queue_.poll();
-            if (nextTask->type == TaskType::Map) {
-                TaskUpdate update = {
-                    {nextTask->task_id, nextTask->attempt},
-                    TaskStatus::FAILURE,
-                    worker_id_,
-                    std::nullopt,
-                    std::nullopt
-                };
-                try {
-                    std::pair<bool, std::string> res = execute_map_task(*nextTask);
-                    if (res.first) {
-                        update.status = TaskStatus::SUCCESS;
-                    } else {
-                        update.status = TaskStatus::ALREADY_COMMITTED;
-                    }
-                    update.output_path = res.second;
-                } catch (std::exception& error) {
-                    update.error_message = error.what();
-                } catch (...) {
-                    update.error_message = "Unknown error";
+            TaskUpdate update = {
+                {nextTask->task_id, nextTask->attempt},
+                TaskStatus::FAILURE,
+                worker_id_,
+                std::nullopt,
+                std::nullopt
+            };
+            try {
+                std::pair<bool, std::string> res =
+                    nextTask->type == TaskType::Map ?
+                    execute_map_task(*nextTask) : execute_reduce_task(*nextTask);
+                if (res.first) {
+                    update.status = TaskStatus::SUCCESS;
+                } else {
+                    update.status = TaskStatus::ALREADY_COMMITTED;
                 }
-                auto message = json(update).dump(
-                    -1, ' ', false, json::error_handler_t::replace
-                );
-                if (message.size() > map_reduce::Connection::max_message_size && update.error_message) {
-                    update.error_message.reset();
-                    message = json(update).dump();
-                }
-                net::post(io_, [connection = connection_, message = std::move(message)]() mutable {
-                    try {
-                        connection->send(std::move(message));
-                    } catch (std::exception& error) {
-                        std::cerr << error.what() << std::endl;
-                        connection->close();
-                    }
-                }); 
+                update.output_path = res.second;
+            } catch (std::exception& error) {
+                update.error_message = error.what();
+            } catch (...) {
+                update.error_message = "Unknown error";
             }
+
+            auto message = json(update).dump(
+                -1, ' ', false, json::error_handler_t::replace
+            );
+            if (message.size() > map_reduce::Connection::max_message_size && update.error_message) {
+                update.error_message.reset();
+                message = json(update).dump();
+            }
+            net::post(io_, [connection = connection_, message = std::move(message)]() mutable {
+                try {
+                    connection->send(std::move(message));
+                } catch (std::exception& error) {
+                    std::cerr << error.what() << std::endl;
+                    connection->close();
+                }
+            });
         } catch (std::exception& error) {
             std::cerr << error.what() << std::endl;
         }
@@ -224,6 +225,61 @@ std::pair<bool, std::string> WorkerRuntime::execute_map_task(Task& task) {
         return {false,  (output_root_ / task.task_id).string()};
     }
     
+    return {writer.publish(), (output_root_ / task.task_id).string()};
+}
+
+std::pair<bool, std::string> WorkerRuntime::execute_reduce_task(Task& task) {
+    if (task.task_id.empty() || task.task_id == "." || task.task_id == ".." ||
+        task.task_id.find_first_of("/\\") != std::string::npos ||
+        task.task_id.find('\0') != std::string::npos) {
+        throw std::invalid_argument("Reduce task ID must be a single directory name");
+    }
+
+    if (!task.reduce_partition.has_value()) {
+        throw std::invalid_argument("Missing reduce partition");
+    }
+
+    if (task.is_cancelled->load()) {
+        return {false,  (output_root_ / task.task_id).string()};
+    }
+
+    ReduceIterator it(*task.reduce_partition, num_partitions_, output_root_, task);
+
+    const auto attempt_name = task.task_id + ":" + std::to_string(task.attempt);
+    std::string attempt_dir = (output_root_ / attempt_name).string();
+    ReduceTaskWriter writer(*task.reduce_partition, buffer_threshold_, attempt_dir, task);
+
+    try {
+        std::optional<std::string> key;
+
+        Next next = [&it, &key] (std::string_view& value) {
+            return it.next(*key, value);
+        };
+        ReduceEmit emit = [&writer, &key] (std::string_view value) {
+            writer.emit(*key, value);
+        };
+
+        while ((key = it.next_key()) && !task.is_cancelled->load()) {
+            reduce_(*key, next, emit);
+            std::string_view ignored;
+            while (!task.is_cancelled->load() && next(ignored)) {}
+        }
+
+    } catch (...) {
+        writer.cancel();
+        throw;
+    }
+
+    if (task.is_cancelled->load()) {
+        writer.cancel();
+        return {false,  (output_root_ / task.task_id).string()};
+    }
+
+    if (it.next_key() != std::nullopt) {
+        writer.cancel();
+        throw std::runtime_error("Reduce task failed as not all intermediate keys were processed");
+    }
+
     return {writer.publish(), (output_root_ / task.task_id).string()};
 }
 

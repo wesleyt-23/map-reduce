@@ -127,6 +127,23 @@ cc_test(
 )
 
 cc_test(
+    name = "reduce_task_execution_test",
+    size = "small",
+    srcs = ["test/reduce_task_execution_test.cpp"],
+    copts = ["-std=c++17"],
+    deps = [
+        ":map_task_writer",
+        ":task_writer",
+        ":worker_queue",
+        ":worker_runtime",
+        "//src/rpc:rpc",
+        "@boost.filesystem//:boost.filesystem",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
     name = "map_task_writer_test",
     size = "small",
     srcs = ["test/map_task_writer_test.cpp"],

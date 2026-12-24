@@ -2,6 +2,8 @@
 
 #include "src/worker/worker_queue.h"
 #include "src/worker/map_task_writer.h"
+#include "src/worker/reduce_task_writer.h"
+#include "src/worker/reduce_iterator.h"
 
 #include <boost/asio/io_context.hpp>
 #include <nlohmann/json_fwd.hpp>
@@ -24,6 +26,14 @@ using Emit = std::function<void(
     std::string_view value
 )>;
 
+using Next = std::function<bool(
+    std::string_view& value
+)>;
+
+using ReduceEmit = std::function<void(
+    std::string_view value
+)>;
+
 using MapFunction = std::function<void(
     std::string document,
     std::string contents,
@@ -31,12 +41,14 @@ using MapFunction = std::function<void(
 )>;
 
 using ReduceFunction = std::function<void(
-    int reduce_partition,
-    std::string output_location
+    std::string key,
+    const Next& next,
+    const ReduceEmit& emit
 )>;
 
 class WorkerRuntime {
     friend class MapTaskExecutionTest;
+    friend class ReduceTaskExecutionTest;
 public:
     WorkerRuntime(MapFunction map, ReduceFunction reduce, std::string master_host,
                   unsigned short master_port, std::string worker_id, int capacity,
@@ -69,4 +81,5 @@ private:
     void handle_cancel_task(const std::shared_ptr<map_reduce::Connection>& connection,
                             const nlohmann::json& message);
     std::pair<bool, std::string> execute_map_task(Task& task);
+    std::pair<bool, std::string> execute_reduce_task(Task& task);
 };
