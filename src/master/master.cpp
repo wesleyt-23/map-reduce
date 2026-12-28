@@ -117,6 +117,54 @@ const Master::WorkerState* Master::find_worker_state(const std::string& worker_i
     return state == byWorkerId_.end() ? nullptr : &state->second;
 }
 
+void Master::disconnect_workers() {
+    std::unordered_set<std::shared_ptr<map_reduce::Connection>> connections_snapshot;
+    for (const auto [c, _] : connections_) {
+        connections_snapshot.insert(c);
+    }
+    for (auto c : connections_snapshot) {
+        c->close();
+    }
+    acceptor_.close();
+}
+
+void Master::handle_job_failure() {
+    disconnect_workers();
+    std::cout << "Job failed due to the following failed tasks: " << std::endl;
+    for (const auto id : failed_tasks_) {
+        std::cout << "- " << id << std::endl;
+    }
+}
+
+void Master::complete() {
+    disconnect_workers();
+    std::cout << "Job succeeded. Output can be found in " << output_root_ << std::endl;
+}
+
+void Master::advance_state() {
+    if (state_ == MasterState::COMPLETE) {
+        return;
+    }
+
+    const auto expected = num_tasks_ + (state_ == MasterState::REDUCE ? num_partitions_ : 0);
+    if (completed_tasks_.size() + failed_tasks_.size() != expected) {
+        return;
+    }
+    if (state_ == MasterState::MAP && failed_tasks_.empty()) {
+        state_ = MasterState::REDUCE;
+        create_tasks();
+        return;
+    }
+
+    state_ = MasterState::COMPLETE;
+    task_queue_.clear();
+    if (failed_tasks_.empty()) {
+        complete();
+    } else {
+        handle_job_failure();
+    }
+}
+
 bool Master::should_assign(const std::string& task_id) {
     if (completed_tasks_.count(task_id) || failed_tasks_.count(task_id)) {
         return false;
@@ -130,15 +178,27 @@ bool Master::should_assign(const std::string& task_id) {
 }
 
 void Master::create_tasks() {
-    for (std::uintmax_t i = 0; i < num_tasks_; ++i) {
-        std::string task_id = "map_task_" + std::to_string(i);
-        const auto offset = split_bytes_ * i;
-        const auto end_offset = offset + std::min(split_bytes_, file_size_ - offset);
-        TaskState state = {{}, 0, 0, 0};
-        byTaskId_.emplace(task_id, Task{
-            task_id, TaskType::Map, offset, end_offset, std::nullopt, std::nullopt, state
-        });
-        task_queue_.push_back(std::move(task_id));
+    if (state_ == MasterState::MAP) {
+        for (std::uintmax_t i = 0; i < num_tasks_; ++i) {
+            std::string task_id = "map_task_" + std::to_string(i);
+            const auto offset = split_bytes_ * i;
+            const auto end_offset = offset + std::min(split_bytes_, file_size_ - offset);
+            TaskState state = {{}, 0, 0, 0};
+            byTaskId_.emplace(task_id, Task{
+                task_id, TaskType::Map, offset, end_offset, std::nullopt, std::nullopt, state
+            });
+            task_queue_.push_back(std::move(task_id));
+        }
+    } else {
+        for (int i = 0; i < num_partitions_; i++) {
+            std::string task_id = "reduce_task_" + std::to_string(i);
+            TaskState state = {{}, 0, 0, 0};
+            byTaskId_.emplace(task_id, Task{
+                task_id, TaskType::Reduce, std::nullopt, std::nullopt, i,
+                std::make_optional<std::vector<std::string>>(completed_tasks_.begin(), completed_tasks_.end())
+            });
+            task_queue_.push_back(std::move(task_id));
+        }
     }
 }
 
@@ -168,6 +228,10 @@ bool Master::register_worker(const std::string& worker_id, int capacity,
 }
 
 void Master::dispatch_tasks() {
+    advance_state();
+    if (state_ == MasterState::COMPLETE) {
+        return;
+    }
     for (auto it = ready_workers_.begin(); it != ready_workers_.end() && task_queue_.size() != 0; ) {
         const auto& worker = byWorkerId_.find(*it);
         if (worker != byWorkerId_.end()) {
@@ -202,6 +266,10 @@ void Master::handle_task_timeout(const std::string& attempt_id, const std::strin
         return;
     }
     AttemptState& attempt = entry->second;
+    if (state_ == MasterState::COMPLETE) {
+        attempt.connection->close();
+        return;
+    }
 
     const auto worker = byWorkerId_.find(attempt.worker_id);
     if (worker != byWorkerId_.end() && worker->second.connection == attempt.connection) {
@@ -326,6 +394,9 @@ void Master::handle_disconnect(std::shared_ptr<map_reduce::Connection> connectio
                 try {
                     processes_.erase(*worker_id);
                     byWorkerId_.erase(*(worker_id));
+                    if (state_ == MasterState::COMPLETE) {
+                        return;
+                    }
                     launch_worker(*worker_id, worker_binary_, worker_capacity_);
                 } catch (const boost::system::system_error& error) {
                     std::cerr << "Failed to restart worker " << *worker_id << " from " << worker_binary_
@@ -553,6 +624,10 @@ void Master::broadcast_task_completion(Task& task) {
 
 void Master::parse_message(const std::shared_ptr<Connection>& connection, std::string_view data) {
     try {
+        if (state_ == MasterState::COMPLETE) {
+            connection->close();
+            return;
+        }
         const json j = json::parse(data);
         const MessageType type = read_message_type(j);
         if (type == MessageType::RegisterWorker) {
@@ -664,6 +739,9 @@ void Master::begin_accepting() {
     acceptor_.async_accept(
         *pending_socket,
         [this, pending_socket](const boost::system::error_code& error) {
+            if (state_ == MasterState::COMPLETE) {
+                return;
+            }
             if (error == net::error::operation_aborted) {
                 return;
             }

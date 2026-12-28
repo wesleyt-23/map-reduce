@@ -41,5 +41,5 @@ int main(int argc, char* argv[]) {
     master.execute();
     std::cout << "Job output directory " << master.output_root() << std::endl;
     io.run();
-    return 1;
+    return master.failed_task_count() == 0 ? 0 : 1;
 }

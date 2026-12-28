@@ -5,6 +5,7 @@
 #include "worker_stub.h"
 
 #include <boost/asio/ip/address_v4.hpp>
+#include <boost/asio/ip/tcp.hpp>
 #include <boost/filesystem/operations.hpp>
 
 #include <chrono>
@@ -85,6 +86,21 @@ protected:
         worker->second->disconnect();
         workers_.erase(id);
     }
+    void expect_shutdown() {
+        io_.run_for(std::chrono::seconds(1));
+        EXPECT_TRUE(io_.stopped()) << "The master still has outstanding I/O after shutdown";
+        for (const auto& [id, worker] : workers_) {
+            EXPECT_EQ(master().find_worker_state(id), nullptr) << id;
+        }
+        EXPECT_EQ(master().pending_task_count(), 0u);
+    }
+
+    void commit_task(WorkerStub& worker, const std::string& task_id) {
+        const auto output = master().output_root() / task_id;
+        ASSERT_TRUE(boost::filesystem::create_directory(output));
+        worker.complete_task(task_id, output);
+    }
+
     ::testing::AssertionResult assert_worker_disconnected(
         const std::string& id, std::chrono::seconds timeout = std::chrono::seconds(1)) {
         const auto deadline = std::chrono::steady_clock::now() + timeout;
@@ -146,11 +162,8 @@ protected:
         }
         return ::testing::AssertionSuccess();
     }
-    ::testing::AssertionResult wait_for_receipts_or_task_limit(std::size_t expected) {
-        if (!all_workers_registered()) {
-            return ::testing::AssertionFailure()
-                << "Not all workers are registered" << std::endl;
-        }
+    void check_startup_with_rejections(std::size_t expected, std::size_t num_tasks) {
+        ASSERT_TRUE(assert_workers_registered());
         const auto deadline = std::chrono::steady_clock::now()
                     + std::chrono::seconds(1);
         while (recieved_count() < expected && io_.run_one_until(deadline) != 0) {}
@@ -158,20 +171,25 @@ protected:
                     + std::chrono::seconds(1);
         while (all_workers_registered() && pending_count() != 0
                && io_.run_one_until(pending_deadline) != 0) {}
-        if (!all_workers_registered()) {
-            return ::testing::AssertionFailure()
-                << "A worker disconnected while waiting for assignment responses";
+        // With low acceptance rates every assignment can fail, triggering job shutdown.
+        if (master().failed_task_count() == num_tasks) {
+            expect_shutdown();
+            EXPECT_EQ(recieved_count(), 0u);
+            return;
         }
-        const auto actual = recieved_count();
-        if (actual != expected && master_->pending_task_count() != 0) {
-            return ::testing::AssertionFailure()
-               << "Expected " << expected << " assignment receipts, got " << actual;
+        ASSERT_TRUE(all_workers_registered());
+        ASSERT_EQ(pending_count(), 0u);
+        if (master().pending_task_count() != 0) {
+            ASSERT_EQ(recieved_count(), expected);
         }
-        if (pending_count() != 0) {
-            return ::testing::AssertionFailure()
-                << "Some workers still have pending tasks" << std::endl;
+        ASSERT_TRUE(assert_no_more_receipts());
+        ASSERT_TRUE(assert_assignment_equality(1));
+        if (master().pending_task_count() == 0) {
+            ASSERT_TRUE(assert_under_assignment_capacity());
+        } else {
+            ASSERT_TRUE(assert_all_workers_full_capacity());
         }
-        return ::testing::AssertionSuccess();
+        ASSERT_TRUE(assert_pending_task_count(num_tasks));
     }
     ::testing::AssertionResult assert_no_more_receipts() {
         const auto deadline = std::chrono::steady_clock::now()
@@ -457,16 +475,7 @@ TEST_F(MasterStartupTest, BasicStartup50SuccessRate) {
         add_worker(worker_id, worker_capacity, 0.5);
     }
     const std::size_t expected_receipts = std::min(num_workers * worker_capacity, num_tasks);
-    ASSERT_TRUE(assert_workers_registered());
-    ASSERT_TRUE(wait_for_receipts_or_task_limit(expected_receipts));
-    ASSERT_TRUE(assert_no_more_receipts());
-    ASSERT_TRUE(assert_assignment_equality(1));
-    if (master().pending_task_count() == 0) {
-        ASSERT_TRUE(assert_under_assignment_capacity());
-    } else {
-        ASSERT_TRUE(assert_all_workers_full_capacity());
-    }
-    ASSERT_TRUE(assert_pending_task_count(num_tasks));
+    check_startup_with_rejections(expected_receipts, num_tasks);
 }
 
 TEST_F(MasterStartupTest, BasicStartup10SuccessRate) {
@@ -482,16 +491,7 @@ TEST_F(MasterStartupTest, BasicStartup10SuccessRate) {
         add_worker(worker_id, worker_capacity, 0.1);
     }
     const std::size_t expected_receipts = std::min(num_workers * worker_capacity, num_tasks);
-    ASSERT_TRUE(assert_workers_registered());
-    ASSERT_TRUE(wait_for_receipts_or_task_limit(expected_receipts));
-    ASSERT_TRUE(assert_no_more_receipts());
-    ASSERT_TRUE(assert_assignment_equality(1));
-    if (master().pending_task_count() == 0) {
-        ASSERT_TRUE(assert_under_assignment_capacity());
-    } else {
-        ASSERT_TRUE(assert_all_workers_full_capacity());
-    }
-    ASSERT_TRUE(assert_pending_task_count(num_tasks));
+    check_startup_with_rejections(expected_receipts, num_tasks);
 }
 
 TEST_F(MasterStartupTest, BasicStartup0SuccessRate) {
@@ -502,11 +502,10 @@ TEST_F(MasterStartupTest, BasicStartup0SuccessRate) {
     const auto& worker = add_worker(id, 1, 0.0);
 
     ASSERT_TRUE(assert_workers_registered());
-    ASSERT_TRUE(wait_for_receipts_or_task_limit(1));
-    ASSERT_TRUE(assert_no_more_receipts());
-    ASSERT_TRUE(assert_assignment_equality(1));
+    expect_shutdown();
+    EXPECT_EQ(worker.assignment_request_count(), 2u);
+    EXPECT_EQ(master().find_task("reduce_task_0"), nullptr);
     EXPECT_TRUE(worker.recieved_assignments().empty());
-    EXPECT_EQ(master().pending_task_count(), 0u);
     EXPECT_EQ(master().failed_task_count(), 2u);
 }
 
@@ -728,9 +727,122 @@ TEST_F(MasterStartupTest, NotRespondingWorker2) {
     EXPECT_EQ(master().failed_task_count(), 0u);
 }
 
+// PHASE TRANSITION AND SHUTDOWN TESTS
+TEST_F(MasterStartupTest, ReducesWaitForAllMapsAndShutdownWaitsForAllPartitions) {
+    start_master(TEST_FILE_1, (TEST_FILE_1_SIZE + 1) / 2, 2);
+    // Connect before the worker so the master also has an unregistered socket to close.
+    boost::asio::io_context peer_io;
+    boost::asio::ip::tcp::socket idle(peer_io);
+    idle.connect({boost::asio::ip::address_v4::loopback(), master().listening_port()});
+
+    std::string id = "worker";
+    auto& worker = add_worker(id, 2);
+    ASSERT_TRUE(assert_workers_registered());
+    ASSERT_TRUE(wait_for_receipts(2));
+    ASSERT_EQ(master().find_task("reduce_task_0"), nullptr);
+
+    ASSERT_NO_FATAL_FAILURE(commit_task(worker, "map_task_1"));
+    ASSERT_TRUE(wait_for_task_state("map_task_1", 0, 0, 1, 0));
+    ASSERT_EQ(master().find_task("reduce_task_0"), nullptr);
+    ASSERT_TRUE(wait_for_acknowledgment(id, "map_task_0"));
+
+    ASSERT_NO_FATAL_FAILURE(commit_task(worker, "map_task_0"));
+    ASSERT_TRUE(wait_for_acknowledgment(id, "reduce_task_0"));
+    ASSERT_TRUE(wait_for_acknowledgment(id, "reduce_task_1"));
+    for (int partition = 0; partition < 2; ++partition) {
+        const auto* task = master().find_task("reduce_task_" + std::to_string(partition));
+        ASSERT_NE(task, nullptr);
+        EXPECT_EQ(task->type, TaskType::Reduce);
+        EXPECT_EQ(task->reduce_partition, partition);
+        ASSERT_TRUE(task->map_tasks.has_value());
+        auto inputs = *task->map_tasks;
+        std::sort(inputs.begin(), inputs.end());
+        EXPECT_EQ(inputs, (std::vector<std::string>{"map_task_0", "map_task_1"}));
+    }
+    EXPECT_EQ(master().find_task("reduce_task_2"), nullptr);
+
+    ASSERT_NO_FATAL_FAILURE(commit_task(worker, "reduce_task_1"));
+    ASSERT_TRUE(wait_for_task_state("reduce_task_1", 0, 0, 3, 0));
+    ASSERT_TRUE(wait_for_acknowledgment(id, "reduce_task_0"));
+    ASSERT_NO_FATAL_FAILURE(commit_task(worker, "reduce_task_0"));
+    expect_shutdown();
+    EXPECT_EQ(master().completed_task_count(), 4u);
+    EXPECT_EQ(master().failed_task_count(), 0u);
+    EXPECT_EQ(worker.assignment_request_count(), 4u);
+
+    idle.non_blocking(true);
+    char byte;
+    boost::system::error_code ec;
+    idle.read_some(boost::asio::buffer(&byte, 1), ec);
+    EXPECT_EQ(ec, boost::asio::error::eof);
+}
+
+TEST_F(MasterStartupTest, FailedReduceWaitsForRemainingPartitionBeforeShutdown) {
+    start_master(TEST_FILE_1, TEST_FILE_1_SIZE, 2);
+    std::string id = "worker";
+    auto& worker = add_worker(id, 2);
+    ASSERT_TRUE(wait_for_acknowledgment(id, "map_task_0"));
+    ASSERT_NO_FATAL_FAILURE(commit_task(worker, "map_task_0"));
+    ASSERT_TRUE(wait_for_acknowledgment(id, "reduce_task_0"));
+    ASSERT_TRUE(wait_for_acknowledgment(id, "reduce_task_1"));
+
+    worker.fail_task("reduce_task_0");
+    ASSERT_TRUE(wait_for_task_state("reduce_task_0", 0, 1, 1, 1));
+    ASSERT_TRUE(wait_for_acknowledgment(id, "reduce_task_1"));
+    ASSERT_NO_FATAL_FAILURE(commit_task(worker, "reduce_task_1"));
+    expect_shutdown();
+    EXPECT_EQ(master().completed_task_count(), 2u);
+    EXPECT_EQ(master().failed_task_count(), 1u);
+    EXPECT_EQ(worker.assignment_request_count(), 3u);
+}
+
+TEST_F(MasterStartupTest, ShutdownClearsQueuedDuplicateOfCompletedReduce) {
+    start_master(TEST_FILE_1, TEST_FILE_1_SIZE, 1, 2);
+    std::string winner_id = "winner";
+    auto& winner = add_worker(winner_id, 1);
+    ASSERT_TRUE(wait_for_acknowledgment(winner_id, "map_task_0"));
+    ASSERT_NO_FATAL_FAILURE(commit_task(winner, "map_task_0"));
+    const std::string reduce_id = "reduce_task_0";
+    ASSERT_TRUE(wait_for_acknowledgment(winner_id, reduce_id));
+
+    // The only worker is busy, so a second attempt stays queued until the job ends.
+    ASSERT_EQ(master().pending_task_count(), 1u);
+    ASSERT_NO_FATAL_FAILURE(commit_task(winner, reduce_id));
+    expect_shutdown();
+    EXPECT_EQ(master().completed_task_count(), 2u);
+    EXPECT_EQ(master().failed_task_count(), 0u);
+    EXPECT_EQ(winner.assignment_request_count(), 2u);
+}
+
+TEST_F(MasterStartupTest, FinalReduceDisconnectsPendingAndActiveDuplicates) {
+    start_master(TEST_FILE_1, TEST_FILE_1_SIZE, 1, 3);
+    std::string winner_id = "winner";
+    auto& winner = add_worker(winner_id, 1);
+    ASSERT_TRUE(wait_for_acknowledgment(winner_id, "map_task_0"));
+    ASSERT_NO_FATAL_FAILURE(commit_task(winner, "map_task_0"));
+    const std::string reduce_id = "reduce_task_0";
+    ASSERT_TRUE(wait_for_acknowledgment(winner_id, reduce_id));
+
+    std::string active_id = "active";
+    std::string silent_id = "silent";
+    add_worker(active_id, 1);
+    auto& silent = add_worker(silent_id, 1, WorkerStub::Mode::SILENT);
+    ASSERT_TRUE(assert_workers_registered());
+    ASSERT_TRUE(wait_for_acknowledgment(active_id, reduce_id));
+    ASSERT_TRUE(wait_for_task_state(reduce_id, 3, 0, 1, 0));
+    const auto* silent_state = master().find_worker_state(silent_id);
+    ASSERT_NE(silent_state, nullptr);
+    ASSERT_EQ(silent_state->pending.count(reduce_id), 1u);
+
+    ASSERT_NO_FATAL_FAILURE(commit_task(winner, reduce_id));
+    expect_shutdown();
+    EXPECT_TRUE(wait_for_task_state(reduce_id, 0, 0, 2, 0));
+    EXPECT_EQ(silent.assignment_request_count(), 1u);
+}
+
 // TASK COMPLETION TESTS
 TEST_F(MasterStartupTest, CompletedTaskTimesOutSilentPendingAttemptWithoutReassignment) {
-    start_master(TEST_FILE_1, TEST_FILE_1_SIZE, 5, 2);
+    start_master(TEST_FILE_1, TEST_FILE_1_SIZE, 1, 2);
     const std::string task_id = "map_task_0";
     std::string silent_id = "silent";
     std::string winner_id = "winner";
@@ -751,7 +863,7 @@ TEST_F(MasterStartupTest, CompletedTaskTimesOutSilentPendingAttemptWithoutReassi
     ASSERT_TRUE(wait_for_task_state(task_id, 1, 0, 1, 0));
     ASSERT_TRUE(assert_task_finished_on_workers(task_id, {silent_id, winner_id}));
     // The silent worker receives cancellation but never acknowledges the assignment.
-    ASSERT_TRUE(assert_no_more_receipts());
+    ASSERT_TRUE(wait_for_acknowledgment(winner_id, "reduce_task_0"));
     pending_worker = master().find_worker_state(silent_id);
     ASSERT_NE(pending_worker, nullptr);
     EXPECT_EQ(pending_worker->pending.count(task_id), 1u);
@@ -759,12 +871,12 @@ TEST_F(MasterStartupTest, CompletedTaskTimesOutSilentPendingAttemptWithoutReassi
     ASSERT_TRUE(assert_worker_disconnected(silent_id, std::chrono::seconds(10)));
     EXPECT_EQ(silent.assignment_request_count(), 1u);
     EXPECT_TRUE(wait_for_task_state(task_id, 0, 0, 1, 0));
-    EXPECT_EQ(master().pending_task_count(), 0u);
+    EXPECT_EQ(master().pending_task_count(), 1u);  // A second reduce attempt is still eligible.
     EXPECT_TRUE(boost::filesystem::is_directory(output_path));
     const auto* winner_state = master().find_worker_state(winner_id);
     ASSERT_NE(winner_state, nullptr);
     EXPECT_TRUE(winner_state->pending.empty());
-    EXPECT_TRUE(winner_state->current_work.empty());
+    EXPECT_EQ(winner_state->current_work.count("reduce_task_0"), 1u);
     EXPECT_EQ(winner_state->finished, std::vector<std::string>{task_id});
 }
 
@@ -783,6 +895,7 @@ TEST_F(MasterStartupTest, SuccessfulTaskCompletionReleasesWorkerCapacity) {
     worker.complete_task(task_id, output_path);
 
     ASSERT_TRUE(wait_for_task_state(task_id, 0, 0, 1, 0));
+    EXPECT_EQ(master().find_task("reduce_task_0"), nullptr);
     ASSERT_TRUE(wait_for_acknowledgment(worker_id, next_task_id));
     ASSERT_TRUE(assert_task_finished_on_workers(task_id, {worker_id}));
     const auto* state = master().find_worker_state(worker_id);
@@ -813,16 +926,11 @@ TEST_F(MasterStartupTest, SuccessOnMissingOutputDirectoryCountsAsFailure) {
     worker_a.complete_task(task_id, output_path);
 
     ASSERT_TRUE(wait_for_task_state(task_id, 0, 1, 0, 1));
-    ASSERT_TRUE(assert_no_more_receipts());
+    expect_shutdown();
+    EXPECT_EQ(master().find_task("reduce_task_0"), nullptr);
     ASSERT_TRUE(assert_task_finished_on_workers(task_id, {a}));
-    const auto* state = master().find_worker_state(a);
-    ASSERT_NE(state, nullptr);
-    EXPECT_TRUE(state->pending.empty());
-    EXPECT_TRUE(state->current_work.empty());
-    EXPECT_TRUE(state->finished.empty());
     EXPECT_TRUE(worker_a.recieved_assignments().empty());
     EXPECT_FALSE(boost::filesystem::exists(output_path));
-    EXPECT_EQ(master().pending_task_count(), 0u);
 }
 
 TEST_F(MasterStartupTest, FailedAttemptsCountTaskAsFailedWhenLimitIsReached) {
@@ -847,20 +955,16 @@ TEST_F(MasterStartupTest, FailedAttemptsCountTaskAsFailedWhenLimitIsReached) {
 
     worker_b.fail_task(task_id);
     ASSERT_TRUE(wait_for_task_state(task_id, 0, 2, 0, 1));
+    expect_shutdown();
+    EXPECT_EQ(master().find_task("reduce_task_0"), nullptr);
     ASSERT_TRUE(assert_task_finished_on_workers(task_id, {}));
-    ASSERT_TRUE(assert_no_more_receipts());
-    EXPECT_TRUE(master().find_worker_state(a)->current_work.empty());
-    EXPECT_TRUE(master().find_worker_state(b)->current_work.empty());
-    EXPECT_TRUE(master().find_worker_state(a)->finished.empty());
-    EXPECT_TRUE(master().find_worker_state(b)->finished.empty());
     EXPECT_TRUE(worker_a.recieved_assignments().empty());
     EXPECT_TRUE(worker_b.recieved_assignments().empty());
     EXPECT_TRUE(worker_c.recieved_assignments().empty());
-    EXPECT_EQ(master().pending_task_count(), 0u);
 }
 
 TEST_F(MasterStartupTest, UnassignedSuccessWithCommittedOutputCancelsAssignedWorkers) {
-    start_master(TEST_FILE_1, TEST_FILE_1_SIZE, 5, 2);
+    start_master(TEST_FILE_1, TEST_FILE_1_SIZE, 1, 2);
     const std::string task_id = "map_task_0";
     std::string a = "worker_a";
     std::string b = "worker_b";
@@ -885,7 +989,7 @@ TEST_F(MasterStartupTest, UnassignedSuccessWithCommittedOutputCancelsAssignedWor
     EXPECT_TRUE(master().find_task(task_id)->state.workers.empty());
     const auto* reported_worker = master().find_worker_state(reporter_id);
     ASSERT_NE(reported_worker, nullptr);
-    EXPECT_TRUE(reported_worker->current_work.empty());
+    EXPECT_EQ(reported_worker->current_work.count(task_id), 0u);
     EXPECT_TRUE(reported_worker->finished.empty());
     EXPECT_EQ(worker_a.recieved_assignments().count(task_id), 1u);
     EXPECT_EQ(worker_b.recieved_assignments().count(task_id), 1u);
@@ -895,7 +999,8 @@ TEST_F(MasterStartupTest, UnassignedSuccessWithCommittedOutputCancelsAssignedWor
     worker_a.complete_task(task_id, output_path);
     worker_b.complete_task(task_id, output_path);
     ASSERT_TRUE(wait_for_task_state(task_id, 0, 0, 1, 0));
-    ASSERT_TRUE(assert_no_more_receipts());
+    ASSERT_TRUE(wait_for_receipts(2));
+    ASSERT_TRUE(wait_for_task_state("reduce_task_0", 2, 0, 1, 0));
     ASSERT_TRUE(assert_task_finished_on_workers(task_id, {a, b, reporter_id}));
     EXPECT_EQ(master().find_worker_state(a)->finished, std::vector<std::string>{task_id});
     EXPECT_EQ(master().find_worker_state(b)->finished, std::vector<std::string>{task_id});
@@ -931,7 +1036,7 @@ TEST_F(MasterStartupTest, UnassignedSuccessWithoutOutputLeavesTaskActive) {
 }
 
 TEST_F(MasterStartupTest, MultipleSuccessfulAttemptsCompleteTaskOnlyOnce) {
-    start_master(TEST_FILE_1, TEST_FILE_1_SIZE, 5, 3);
+    start_master(TEST_FILE_1, TEST_FILE_1_SIZE, 1, 3);
     const std::string task_id = "map_task_0";
     std::string a = "worker_a";
     std::string b = "worker_b";
@@ -965,7 +1070,8 @@ TEST_F(MasterStartupTest, MultipleSuccessfulAttemptsCompleteTaskOnlyOnce) {
     worker_a.complete_task(task_id, output_path);
     worker_b.complete_task(task_id, output_path);
     ASSERT_TRUE(wait_for_task_state(task_id, 0, 0, 1, 0));
-    ASSERT_TRUE(assert_no_more_receipts());
+    ASSERT_TRUE(wait_for_receipts(3));
+    ASSERT_TRUE(wait_for_task_state("reduce_task_0", 3, 0, 1, 0));
     ASSERT_TRUE(assert_task_finished_on_workers(task_id, expected_workers));
     EXPECT_EQ(master().completed_task_count(), 1u);
     EXPECT_EQ(master().failed_task_count(), 0u);
@@ -974,15 +1080,15 @@ TEST_F(MasterStartupTest, MultipleSuccessfulAttemptsCompleteTaskOnlyOnce) {
         const auto* worker = master().find_worker_state(worker_id);
         ASSERT_NE(worker, nullptr);
         EXPECT_TRUE(worker->pending.empty());
-        EXPECT_TRUE(worker->current_work.empty());
-        EXPECT_TRUE(worker->assigned_tasks.empty());
+        EXPECT_EQ(worker->current_work.count(task_id), 0u);
+        EXPECT_EQ(worker->assigned_tasks.count(task_id), 0u);
         EXPECT_EQ(worker->finished, std::vector<std::string>{task_id});
     }
     EXPECT_EQ(master().pending_task_count(), 0u);
 }
 
 TEST_F(MasterStartupTest, SuccessAfterFailuresNotifiesOnlyRemainingAttempts) {
-    start_master(TEST_FILE_1, TEST_FILE_1_SIZE, 5, 4);
+    start_master(TEST_FILE_1, TEST_FILE_1_SIZE, 1, 4);
     const std::string task_id = "map_task_0";
     std::string rejected_id = "rejected";
     std::string failed_id = "failed";
@@ -1018,7 +1124,8 @@ TEST_F(MasterStartupTest, SuccessAfterFailuresNotifiesOnlyRemainingAttempts) {
     EXPECT_EQ(master().find_worker_state(remaining_id)->current_work.count(task_id), 1u);
     remaining.complete_task(task_id, output_path);
     ASSERT_TRUE(wait_for_task_state(task_id, 0, 2, 1, 0));
-    ASSERT_TRUE(assert_no_more_receipts());
+    ASSERT_TRUE(wait_for_receipts(3));
+    ASSERT_TRUE(wait_for_task_state("reduce_task_0", 3, 1, 1, 0));
     ASSERT_TRUE(assert_task_finished_on_workers(task_id, {winner_id, remaining_id}));
     EXPECT_TRUE(master().find_worker_state(rejected_id)->finished.empty());
     EXPECT_TRUE(master().find_worker_state(failed_id)->finished.empty());
@@ -1026,7 +1133,7 @@ TEST_F(MasterStartupTest, SuccessAfterFailuresNotifiesOnlyRemainingAttempts) {
 }
 
 TEST_F(MasterStartupTest, FailureWithCommittedOutputCancelsRemainingAttempts) {
-    start_master(TEST_FILE_1, TEST_FILE_1_SIZE, 5, 2);
+    start_master(TEST_FILE_1, TEST_FILE_1_SIZE, 1, 2);
     const std::string task_id = "map_task_0";
     std::string a = "worker_a";
     std::string b = "worker_b";
@@ -1044,19 +1151,20 @@ TEST_F(MasterStartupTest, FailureWithCommittedOutputCancelsRemainingAttempts) {
 
     ASSERT_TRUE(wait_for_task_state(task_id, 1, 1, 1, 0));
     ASSERT_TRUE(assert_task_finished_on_workers(task_id, {b}));
-    EXPECT_TRUE(master().find_worker_state(a)->current_work.empty());
+    EXPECT_EQ(master().find_worker_state(a)->current_work.count(task_id), 0u);
     EXPECT_TRUE(master().find_worker_state(a)->finished.empty());
     EXPECT_EQ(master().find_worker_state(b)->current_work.count(task_id), 1u);
     EXPECT_TRUE(master().find_task(task_id)->state.workers.empty());
 
     worker_b.complete_task(task_id, output_path);
     ASSERT_TRUE(wait_for_task_state(task_id, 0, 1, 1, 0));
-    ASSERT_TRUE(assert_no_more_receipts());
+    ASSERT_TRUE(wait_for_receipts(2));
+    ASSERT_TRUE(wait_for_task_state("reduce_task_0", 2, 0, 1, 0));
     ASSERT_TRUE(assert_task_finished_on_workers(task_id, {b}));
 }
 
 TEST_F(MasterStartupTest, AssignmentFailureWithCommittedOutputCancelsRemainingAttempts) {
-    start_master(TEST_FILE_1, TEST_FILE_1_SIZE, 5, 2);
+    start_master(TEST_FILE_1, TEST_FILE_1_SIZE, 1, 2);
     const std::string task_id = "map_task_0";
     std::string a = "worker_a";
     std::string rejected_id = "rejected";
@@ -1073,13 +1181,14 @@ TEST_F(MasterStartupTest, AssignmentFailureWithCommittedOutputCancelsRemainingAt
     ASSERT_TRUE(wait_for_task_state(task_id, 1, 1, 1, 0));
     ASSERT_TRUE(assert_task_finished_on_workers(task_id, {a}));
     EXPECT_TRUE(rejected.recieved_assignments().empty());
-    EXPECT_TRUE(master().find_worker_state(rejected_id)->pending.empty());
+    EXPECT_EQ(master().find_worker_state(rejected_id)->pending.count(task_id), 0u);
     EXPECT_TRUE(master().find_worker_state(rejected_id)->current_work.empty());
     EXPECT_EQ(master().find_worker_state(a)->current_work.count(task_id), 1u);
     EXPECT_TRUE(master().find_task(task_id)->state.workers.empty());
 
     worker_a.complete_task(task_id, output_path);
     ASSERT_TRUE(wait_for_task_state(task_id, 0, 1, 1, 0));
-    ASSERT_TRUE(assert_no_more_receipts());
+    ASSERT_TRUE(wait_for_receipts(1));
+    ASSERT_TRUE(wait_for_task_state("reduce_task_0", 1, 1, 1, 0));
     ASSERT_TRUE(assert_task_finished_on_workers(task_id, {a}));
 }

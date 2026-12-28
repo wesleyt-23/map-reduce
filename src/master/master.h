@@ -26,6 +26,11 @@ class Connection;
 
 class Master {
 public:
+    enum class MasterState {
+        MAP = 1,
+        REDUCE = 2,
+        COMPLETE = 3
+    };
     struct TaskState {
         std::unordered_set<std::string> workers;
         int failures;
@@ -102,6 +107,10 @@ private:
     bool should_assign(const std::string& task_id);
     void async_terminate(std::shared_ptr<boost::process::v2::process> child,
         std::function<void(boost::system::error_code)> on_complete);
+    void advance_state();
+    void handle_job_failure();
+    void complete();
+    void disconnect_workers();
 
     boost::asio::io_context& io_;
     boost::asio::ip::tcp::acceptor acceptor_;
@@ -116,6 +125,7 @@ private:
     const int MAX_RETRIES_ = 5;
     const int MAX_CONCURRENT_WORKERS;
     int worker_capacity_;
+    MasterState state_ = MasterState::MAP;
 
     std::unordered_map<std::shared_ptr<map_reduce::Connection>, std::optional<std::string>> connections_;
     std::unordered_map<std::string, std::shared_ptr<boost::process::v2::process>> processes_;
