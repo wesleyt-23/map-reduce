@@ -35,7 +35,7 @@ fs::path create_output_root() {
     return root;
 }
 
-std::uintmax_t count_map_tasks(std::uintmax_t file_size, std::uintmax_t split_bytes) {
+std::uintmax_t count_input_splits(std::uintmax_t file_size, std::uintmax_t split_bytes) {
     if (split_bytes == 0) {
         throw std::invalid_argument("Map split size must be positive");
     }
@@ -70,10 +70,10 @@ Master::Master(net::io_context& io, const std::string& input_path,
     : io_(io),
       acceptor_(io),
       worker_binary_(std::move(worker_binary)),
-      map_size(split_bytes),
+      split_bytes_(split_bytes),
       file_path(input_path),
       file_size_(boost::filesystem::file_size(file_path)),
-      num_map_tasks_(count_map_tasks(file_size_, map_size)),
+      num_tasks_(count_input_splits(file_size_, split_bytes_)),
       num_partitions_(num_partitions),
       num_workers_(num_workers),
       MAX_CONCURRENT_WORKERS(max_concurrent),
@@ -95,19 +95,19 @@ const fs::path& Master::output_root() const noexcept {
     return output_root_;
 }
 
-std::size_t Master::pending_map_task_count() const noexcept {
-    return map_tasks_.size();
+std::size_t Master::pending_task_count() const noexcept {
+    return task_queue_.size();
 }
 
-std::size_t Master::failed_map_task_count() const noexcept {
-    return failed_map_tasks_.size();
+std::size_t Master::failed_task_count() const noexcept {
+    return failed_tasks_.size();
 }
 
-std::uintmax_t Master::completed_map_task_count() const noexcept {
-    return map_tasks_completed_;
+std::uintmax_t Master::completed_task_count() const noexcept {
+    return num_completed_tasks_;
 }
 
-const Master::MapTask* Master::find_map_task(const std::string& task_id) const {
+const Master::Task* Master::find_task(const std::string& task_id) const {
     const auto task = byTaskId_.find(task_id);
     return task == byTaskId_.end() ? nullptr : &task->second;
 }
@@ -118,7 +118,7 @@ const Master::WorkerState* Master::find_worker_state(const std::string& worker_i
 }
 
 bool Master::should_assign(const std::string& task_id) {
-    if (completed_tasks_.count(task_id) || failed_map_tasks_.count(task_id)) {
+    if (completed_tasks_.count(task_id) || failed_tasks_.count(task_id)) {
         return false;
     }
     auto task = byTaskId_.find(task_id);
@@ -130,13 +130,15 @@ bool Master::should_assign(const std::string& task_id) {
 }
 
 void Master::create_tasks() {
-    for (std::uintmax_t i = 0; i < num_map_tasks_; ++i) {
+    for (std::uintmax_t i = 0; i < num_tasks_; ++i) {
         std::string task_id = "map_task_" + std::to_string(i);
-        const auto offset = map_size * i;
-        const auto end_offset = offset + std::min(map_size, file_size_ - offset);
+        const auto offset = split_bytes_ * i;
+        const auto end_offset = offset + std::min(split_bytes_, file_size_ - offset);
         TaskState state = {{}, 0, 0, 0};
-        byTaskId_.emplace(task_id, MapTask{task_id, offset, end_offset, state});
-        map_tasks_.push_back(std::move(task_id));
+        byTaskId_.emplace(task_id, Task{
+            task_id, TaskType::Map, offset, end_offset, std::nullopt, std::nullopt, state
+        });
+        task_queue_.push_back(std::move(task_id));
     }
 }
 
@@ -161,27 +163,27 @@ bool Master::register_worker(const std::string& worker_id, int capacity,
     }
     connections_[connection] = worker_id;
     ready_workers_.insert(worker_id);
-    dispatch_map_tasks();
+    dispatch_tasks();
     return true;
 }
 
-void Master::dispatch_map_tasks() {
-    for (auto it = ready_workers_.begin(); it != ready_workers_.end() && map_tasks_.size() != 0; ) {
+void Master::dispatch_tasks() {
+    for (auto it = ready_workers_.begin(); it != ready_workers_.end() && task_queue_.size() != 0; ) {
         const auto& worker = byWorkerId_.find(*it);
         if (worker != byWorkerId_.end()) {
-            size_t max_iters = map_tasks_.size();
+            size_t max_iters = task_queue_.size();
             int current_work = worker->second.pending.size() + worker->second.current_work.size();
             for (size_t _ = 0; _ < max_iters && current_work < worker->second.capacity; _++) {
-                if (!should_assign(map_tasks_.front())) {
-                    map_tasks_.pop_front();
+                if (!should_assign(task_queue_.front())) {
+                    task_queue_.pop_front();
                     continue;
                 }
                 assign_task(worker->second);
                 current_work = worker->second.pending.size() + worker->second.current_work.size();
-                if (should_assign(map_tasks_.front())) {
-                    map_tasks_.push_back(map_tasks_.front());
+                if (should_assign(task_queue_.front())) {
+                    task_queue_.push_back(task_queue_.front());
                 }
-                map_tasks_.pop_front();
+                task_queue_.pop_front();
             }
             if (current_work == worker->second.capacity) {
                 it = ready_workers_.erase(it);
@@ -226,8 +228,8 @@ void Master::handle_task_timeout(const std::string& attempt_id, const std::strin
         bool was_in_queue = should_assign(task_id);
         --task->second.state.assigned;
         if (!was_in_queue && should_assign(task_id)) {
-            map_tasks_.push_back(task_id);
-            dispatch_map_tasks();
+            task_queue_.push_back(task_id);
+            dispatch_tasks();
         }
     }
 }
@@ -273,7 +275,7 @@ void Master::handle_disconnect(std::shared_ptr<map_reduce::Connection> connectio
                 bool task_was_queued = should_assign(task_id);
                 --task->second.state.assigned;
                 if (!task_was_queued && should_assign(task_id)) {
-                    map_tasks_.push_back(task_id);
+                    task_queue_.push_back(task_id);
                 }
             }
         }
@@ -297,7 +299,7 @@ void Master::handle_disconnect(std::shared_ptr<map_reduce::Connection> connectio
                 bool task_was_queued = should_assign(task_id);
                 --task->second.state.assigned;
                 if (!task_was_queued && should_assign(task_id)) {
-                    map_tasks_.push_back(task_id);
+                    task_queue_.push_back(task_id);
                 }
             }
         }
@@ -324,7 +326,7 @@ void Master::handle_disconnect(std::shared_ptr<map_reduce::Connection> connectio
     } else if (worker_id) {
         byWorkerId_.erase(*(worker_id));
     }
-    dispatch_map_tasks();
+    dispatch_tasks();
 }
 
 void Master::handle_assign_task_response(const std::shared_ptr<Connection>& connection,
@@ -400,9 +402,9 @@ void Master::handle_assign_task_response(const std::shared_ptr<Connection>& conn
             task->second.state.workers.erase(worker_id);
             stored_worker->second.assigned_tasks.erase(task_id);
             if (!was_in_queue && should_assign(task_id)) {
-                map_tasks_.push_back(task_id);
+                task_queue_.push_back(task_id);
             }
-            dispatch_map_tasks();
+            dispatch_tasks();
         } else if (status == AssignTaskStatus::UNKNOWN_FAILURE) {
             std::cout<< "Assign task for " << task_id << " failed" << std::endl;
             const auto expected_path = output_root_ / task_id;
@@ -411,17 +413,17 @@ void Master::handle_assign_task_response(const std::shared_ptr<Connection>& conn
             if (fs::is_directory(expected_path)) {
                 if (completed_tasks_.insert(task_id).second) {
                     broadcast_task_completion(task->second);
-                    map_tasks_completed_++; 
+                    num_completed_tasks_++;
                     task->second.state.workers.clear();
-                    failed_map_tasks_.erase(task_id);
+                    failed_tasks_.erase(task_id);
                 }
             } else if (!completed_tasks_.count(task_id) && task->second.state.failures == MAX_CONCURRENT_WORKERS) {
-                failed_map_tasks_.insert(task_id);
+                failed_tasks_.insert(task_id);
             }
         }
         if (stored_worker->second.current_work.size() + stored_worker->second.pending.size() < stored_worker->second.capacity) {
             ready_workers_.insert(worker_id);
-            dispatch_map_tasks();
+            dispatch_tasks();
         }
     } catch (const fs::filesystem_error&) {
         throw;
@@ -464,21 +466,21 @@ void Master::handle_task_update(const std::shared_ptr<map_reduce::Connection>& c
             std::cerr << "Output path was " << *update.output_path << " but was expected to be "
                 << expected_path << std::endl;
             handle_task_failure(task->second, worker_state->second);
-            dispatch_map_tasks();
+            dispatch_tasks();
             return;
         }
         const boost::filesystem::path path(*update.output_path);
         if (!fs::is_directory(path)) {
             std::cerr << "Handle task update failed because output path does not exist" << std::endl;
             handle_task_failure(task->second, worker_state->second);
-            dispatch_map_tasks();
+            dispatch_tasks();
             return;
         }
         if (completed_tasks_.insert(update.identity.task_id).second) {
             broadcast_task_completion(task->second);
-            ++map_tasks_completed_;
+            ++num_completed_tasks_;
             task->second.state.workers.clear();
-            failed_map_tasks_.erase(update.identity.task_id);
+            failed_tasks_.erase(update.identity.task_id);
         }
         auto stored_task_attempt = worker_state->second.current_work.find(update.identity.task_id);
         if (stored_task_attempt == worker_state->second.current_work.end()) {
@@ -498,10 +500,10 @@ void Master::handle_task_update(const std::shared_ptr<map_reduce::Connection>& c
     } else {
         handle_task_failure(task->second, worker_state->second);
     }
-    dispatch_map_tasks();
+    dispatch_tasks();
 }
 
-void Master::handle_task_failure(MapTask& task, WorkerState& worker) {
+void Master::handle_task_failure(Task& task, WorkerState& worker) {
     std::cout<< "Handling attempt failure for " << task.task_id  << std::endl;
     if (worker.current_work.erase(task.task_id) == 0) {
         return;
@@ -512,17 +514,17 @@ void Master::handle_task_failure(MapTask& task, WorkerState& worker) {
     if (fs::is_directory(expected_path)) {
         if (completed_tasks_.insert(task.task_id).second) {
             broadcast_task_completion(task);
-            map_tasks_completed_++; 
+            num_completed_tasks_++;
             task.state.workers.clear();
-            failed_map_tasks_.erase(task.task_id);
+            failed_tasks_.erase(task.task_id);
         }
     } else if (!completed_tasks_.count(task.task_id) && task.state.failures == MAX_CONCURRENT_WORKERS) {
-        failed_map_tasks_.insert(task.task_id);
+        failed_tasks_.insert(task.task_id);
     }
     ready_workers_.insert(worker.worker_id);
 }
 
-void Master::broadcast_task_completion(MapTask& task) {
+void Master::broadcast_task_completion(Task& task) {
     std::cout << "Broadcasting task " << task.task_id << " completion" << std::endl;
     json cancel_request = CancelTaskRequest {
             task.task_id
@@ -567,11 +569,13 @@ void Master::parse_message(const std::shared_ptr<Connection>& connection, std::s
 }
 
 void Master::assign_task(AttemptState& attempt, const std::string& task_id) {
-    const MapTask& task = byTaskId_.at(task_id);
-    const json request = AssignTaskRequest{
-        {task.task_id, attempt.attempt},
-        MapAssignment{file_path, task.offset, task.end_offset},
-    };
+    const Task& task = byTaskId_.at(task_id);
+    AssignTaskRequest request{{task.task_id, attempt.attempt}, {}};
+    if (task.type == TaskType::Map) {
+        request.assignment = MapAssignment{file_path, task.offset.value(), task.end_offset.value()};
+    } else {
+        request.assignment = ReduceAssignment{task.reduce_partition.value(), task.map_tasks.value()};
+    }
     const auto attempt_id = make_attempt_id(task_id, attempt.attempt);
 
     auto timer = std::make_shared<boost::asio::steady_timer>(io_);
@@ -582,13 +586,13 @@ void Master::assign_task(AttemptState& attempt, const std::string& task_id) {
             handle_task_timeout(attempt_id, task_id);
         }
     });
-    attempt.connection->send(request.dump());
+    attempt.connection->send(json(request).dump());
     attempt.timer = std::move(timer);
     attempt.retry++;
 }
 
 void Master::assign_task(WorkerState& worker) {
-    const auto& task_id = map_tasks_.front();
+    const auto& task_id = task_queue_.front();
     std::cout << "Assigning task " << task_id << " to worker " << worker.worker_id << std::endl;
     if (worker.pending.count(task_id) != 0) {
         std::cout << "Failed to assign task because worker " << worker.worker_id

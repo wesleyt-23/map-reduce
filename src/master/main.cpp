@@ -8,7 +8,7 @@
 int main(int argc, char* argv[]) {
     CLI::App app{"MapReduce master"};
     std::string binary_path;
-    long long map_size;
+    long long split_bytes;
     std::string file_path;
     int num_partitions;
     int worker_capacity = 10;
@@ -16,7 +16,7 @@ int main(int argc, char* argv[]) {
     app.add_option("--worker-binary", binary_path,
                    "Path to worker executable")
         ->required();
-    app.add_option("--map-size", map_size,
+    app.add_option("--map-size", split_bytes,
                    "Size of map subproblem in bytes")
         ->required()
         ->check(CLI::PositiveNumber);
@@ -36,7 +36,7 @@ int main(int argc, char* argv[]) {
         ->capture_default_str();
     CLI11_PARSE(app, argc, argv);
     boost::asio::io_context io;
-    Master master(io, file_path, map_size, num_partitions,
+    Master master(io, file_path, split_bytes, num_partitions,
                   boost::filesystem::path(binary_path), worker_capacity, num_workers);
     master.execute();
     std::cout << "Job output directory " << master.output_root() << std::endl;

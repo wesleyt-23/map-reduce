@@ -1,5 +1,7 @@
 #pragma once
 
+#include "src/rpc/rpc.h"
+
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/ip/tcp.hpp>
 #include <boost/filesystem/path.hpp>
@@ -31,10 +33,13 @@ public:
         int assigned;
     };
 
-    struct MapTask {
+    struct Task {
         std::string task_id;
-        std::uintmax_t offset;
-        std::uintmax_t end_offset;
+        TaskType type;
+        std::optional<std::uintmax_t> offset;
+        std::optional<std::uintmax_t> end_offset;
+        std::optional<int> reduce_partition;
+        std::optional<std::vector<std::string>> map_tasks;
         TaskState state;
     };
 
@@ -61,10 +66,10 @@ public:
            boost::filesystem::path worker_binary, int worker_capacity,
            int num_workers = 2, int max_concurrent = 2);
 
-    std::size_t pending_map_task_count() const noexcept;
-    std::size_t failed_map_task_count() const noexcept;
-    std::uintmax_t completed_map_task_count() const noexcept;
-    const MapTask* find_map_task(const std::string& task_id) const;
+    std::size_t pending_task_count() const noexcept;
+    std::size_t failed_task_count() const noexcept;
+    std::uintmax_t completed_task_count() const noexcept;
+    const Task* find_task(const std::string& task_id) const;
     const WorkerState* find_worker_state(const std::string& worker_id) const;
     std::uint16_t listening_port() const;
     const boost::filesystem::path& output_root() const noexcept;
@@ -91,9 +96,9 @@ private:
                                      const nlohmann::json& message);
     void handle_task_update(const std::shared_ptr<map_reduce::Connection>& connection,
                             const nlohmann::json& message);
-    void handle_task_failure(MapTask& task, WorkerState& worker);
-    void dispatch_map_tasks();
-    void broadcast_task_completion(MapTask& task);
+    void handle_task_failure(Task& task, WorkerState& worker);
+    void dispatch_tasks();
+    void broadcast_task_completion(Task& task);
     bool should_assign(const std::string& task_id);
     void async_terminate(std::shared_ptr<boost::process::v2::process> child,
         std::function<void(boost::system::error_code)> on_complete);
@@ -102,10 +107,10 @@ private:
     boost::asio::ip::tcp::acceptor acceptor_;
     boost::filesystem::path worker_binary_;
     boost::filesystem::path output_root_;
-    std::uintmax_t map_size;
+    std::uintmax_t split_bytes_;
     std::string file_path;
     const std::uintmax_t file_size_;
-    const std::uintmax_t num_map_tasks_;
+    const std::uintmax_t num_tasks_;
     int num_partitions_;
     int num_workers_;
     const int MAX_RETRIES_ = 5;
@@ -115,11 +120,11 @@ private:
     std::unordered_map<std::shared_ptr<map_reduce::Connection>, std::optional<std::string>> connections_;
     std::unordered_map<std::string, std::shared_ptr<boost::process::v2::process>> processes_;
     std::unordered_map<std::string, WorkerState> byWorkerId_;
-    std::unordered_map<std::string, MapTask> byTaskId_;
-    std::deque<std::string> map_tasks_;
-    std::uintmax_t map_tasks_completed_ = 0;
+    std::unordered_map<std::string, Task> byTaskId_;
+    std::deque<std::string> task_queue_;
+    std::uintmax_t num_completed_tasks_ = 0;
     std::unordered_set<std::string> ready_workers_;
-    std::unordered_set<std::string> failed_map_tasks_;
+    std::unordered_set<std::string> failed_tasks_;
     std::unordered_map<std::string, AttemptState> attempt_state_;
     std::unordered_set<std::string> completed_tasks_;
 };
