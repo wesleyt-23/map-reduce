@@ -729,6 +729,45 @@ TEST_F(MasterStartupTest, NotRespondingWorker2) {
 }
 
 // TASK COMPLETION TESTS
+TEST_F(MasterStartupTest, CompletedTaskTimesOutSilentPendingAttemptWithoutReassignment) {
+    start_master(TEST_FILE_1, TEST_FILE_1_SIZE, 5, 2);
+    const std::string task_id = "map_task_0";
+    std::string silent_id = "silent";
+    std::string winner_id = "winner";
+    auto& silent = add_worker(silent_id, 1, WorkerStub::Mode::SILENT);
+    auto& winner = add_worker(winner_id, 1);
+
+    ASSERT_TRUE(assert_workers_registered());
+    ASSERT_TRUE(wait_for_acknowledgment(winner_id, task_id));
+    ASSERT_TRUE(wait_for_task_state(task_id, 2, 0, 0, 0));
+    const auto* pending_worker = master().find_worker_state(silent_id);
+    ASSERT_NE(pending_worker, nullptr);
+    ASSERT_EQ(pending_worker->pending.count(task_id), 1u);
+
+    const auto output_path = master().output_root() / task_id;
+    ASSERT_TRUE(boost::filesystem::create_directory(output_path));
+    winner.complete_task(task_id, output_path);
+
+    ASSERT_TRUE(wait_for_task_state(task_id, 1, 0, 1, 0));
+    ASSERT_TRUE(assert_task_finished_on_workers(task_id, {silent_id, winner_id}));
+    // The silent worker receives cancellation but never acknowledges the assignment.
+    ASSERT_TRUE(assert_no_more_receipts());
+    pending_worker = master().find_worker_state(silent_id);
+    ASSERT_NE(pending_worker, nullptr);
+    EXPECT_EQ(pending_worker->pending.count(task_id), 1u);
+
+    ASSERT_TRUE(assert_worker_disconnected(silent_id, std::chrono::seconds(10)));
+    EXPECT_EQ(silent.assignment_request_count(), 1u);
+    EXPECT_TRUE(wait_for_task_state(task_id, 0, 0, 1, 0));
+    EXPECT_EQ(master().pending_task_count(), 0u);
+    EXPECT_TRUE(boost::filesystem::is_directory(output_path));
+    const auto* winner_state = master().find_worker_state(winner_id);
+    ASSERT_NE(winner_state, nullptr);
+    EXPECT_TRUE(winner_state->pending.empty());
+    EXPECT_TRUE(winner_state->current_work.empty());
+    EXPECT_EQ(winner_state->finished, std::vector<std::string>{task_id});
+}
+
 TEST_F(MasterStartupTest, SuccessfulTaskCompletionReleasesWorkerCapacity) {
     start_master(TEST_FILE_1, 600, 5);
     const std::string task_id = "map_task_0";

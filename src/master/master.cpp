@@ -209,6 +209,16 @@ void Master::handle_task_timeout(const std::string& attempt_id, const std::strin
         if (assignment != worker->second.pending.end() && assignment->second == attempt.attempt) {
             if (attempt.retry < MAX_RETRIES_) {
                 if (completed_tasks_.count(task_id)) {
+                    auto timer = std::make_shared<boost::asio::steady_timer>(io_);
+                    timer->expires_after(std::chrono::seconds(1));
+                    timer->async_wait([this, task_id, attempt_id]
+                        (const boost::system::error_code& ec) {
+                        if (!ec) {
+                            handle_task_timeout(attempt_id, task_id);
+                        }
+                    });
+                    attempt.timer = std::move(timer);
+                    attempt.retry++;
                     return;
                 }
                 assign_task(attempt, task_id);
