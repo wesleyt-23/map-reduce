@@ -111,6 +111,19 @@ cc_test(
 )
 
 cc_test(
+    name = "worker_queue_test",
+    size = "small",
+    srcs = ["test/worker_queue_test.cpp"],
+    copts = ["-std=c++17"],
+    deps = [
+        ":worker_queue",
+        "//src/rpc:rpc",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
     name = "map_task_execution_test",
     size = "small",
     srcs = ["test/map_task_execution_test.cpp"],

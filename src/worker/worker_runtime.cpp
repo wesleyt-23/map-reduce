@@ -80,6 +80,9 @@ void WorkerRuntime::run() {
         std::move(socket),
         [this](std::shared_ptr<map_reduce::Connection> connection, std::string_view data) {
             parse_message(connection, data);
+        },
+        [this](std::shared_ptr<map_reduce::Connection> connection) {
+            queue_.shutdown();
         }
     );
     socket_thread_ = std::thread(&WorkerRuntime::monitor_socket, this);
@@ -107,6 +110,9 @@ void WorkerRuntime::worker_thread() {
     while (true) {
         try {
             auto nextTask = queue_.poll();
+            if (nextTask == nullptr) {
+                return;
+            }
             TaskUpdate update = {
                 {nextTask->task_id, nextTask->attempt},
                 TaskStatus::FAILURE,

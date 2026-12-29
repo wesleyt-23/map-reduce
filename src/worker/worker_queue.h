@@ -37,6 +37,7 @@ public:
     EnqueueResult enqueue(std::shared_ptr<Task> task);
     void cancel_task(const std::string& task_id);
     std::shared_ptr<Task> poll();
+    void shutdown();
 
 private:
     std::mutex mutex_;
@@ -44,4 +45,5 @@ private:
     std::deque<std::string> queue_;
     std::unordered_map<std::string, std::shared_ptr<Task>> byTaskId_;
     int capacity_;
+    bool is_shutdown = false;
 };
