@@ -1,0 +1,41 @@
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
+
+cc_library(
+    name = "map_reduce",
+    srcs = ["map_reduce.cpp"],
+    hdrs = ["map_reduce.h"],
+    copts = ["-std=c++17"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//src/master:master_lib",
+        "//src/worker:functions",
+        "//src/worker:worker_runtime",
+        "@boost.asio//:boost.asio",
+        "@boost.process//:boost.process",
+        "@cli11//:cli11",
+    ],
+)
+
+cc_binary(
+    name = "word_count",
+    srcs = ["word_count.cpp"],
+    copts = ["-std=c++17"],
+    deps = [":map_reduce"],
+)
+
+cc_test(
+    name = "word_count_test",
+    size = "small",
+    srcs = ["test/word_count_test.cpp"],
+    copts = ["-std=c++17"],
+    data = [":word_count"],
+    deps = [
+        "//src/worker:task_writer",
+        "@boost.asio//:boost.asio",
+        "@boost.filesystem//:boost.filesystem",
+        "@boost.process//:boost.process",
+        "@googletest//:gtest_main",
+    ],
+)

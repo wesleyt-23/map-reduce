@@ -1,5 +1,6 @@
 #pragma once
 
+#include "src/worker/functions.h"
 #include "src/worker/worker_queue.h"
 #include "src/worker/map_task_writer.h"
 #include "src/worker/reduce_task_writer.h"
@@ -10,7 +11,6 @@
 #include <boost/filesystem/fstream.hpp>
 #include <boost/filesystem/path.hpp>
 
-#include <functional>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -20,31 +20,6 @@
 namespace map_reduce {
 class Connection;
 }
-
-using Emit = std::function<void(
-    std::string_view key,
-    std::string_view value
-)>;
-
-using Next = std::function<bool(
-    std::string_view& value
-)>;
-
-using ReduceEmit = std::function<void(
-    std::string_view value
-)>;
-
-using MapFunction = std::function<void(
-    std::string document,
-    std::string contents,
-    const Emit& emit
-)>;
-
-using ReduceFunction = std::function<void(
-    std::string key,
-    const Next& next,
-    const ReduceEmit& emit
-)>;
 
 class WorkerRuntime {
     friend class WorkerRuntimeTest;

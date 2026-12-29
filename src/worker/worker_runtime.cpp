@@ -37,9 +37,7 @@ Task make_queued_task(const AssignTaskRequest& request, int num_partitions) {
     if (partition >= num_partitions) {
         throw std::invalid_argument("Reduce partition is outside the configured range");
     }
-    if (map_tasks.size() == 0) {
-        throw std::invalid_argument("Map task locations list is empty");
-    }
+    // Empty input produces no map tasks. Each reducer still publishes its empty partition.
     return {task_id, attempt, TaskType::Reduce, std::nullopt, partition, std::nullopt, std::nullopt, map_tasks};
 }
 

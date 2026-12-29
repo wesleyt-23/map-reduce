@@ -26,7 +26,16 @@ using nlohmann::json;
 
 namespace {
 
-fs::path create_output_root() {
+fs::path create_output_root(const fs::path& requested) {
+    if (!requested.empty()) {
+        const auto root = fs::absolute(requested);
+        fs::create_directories(root);
+        if (!fs::is_empty(root)) {
+            throw std::invalid_argument("Output directory must be empty: " + root.string());
+        }
+        return root;
+    }
+
     const auto base = fs::absolute(fs::temp_directory_path());
     fs::path root;
     do {
@@ -722,6 +731,7 @@ void Master::launch_worker(const std::string& worker_id,
     const std::string partitions_text = std::to_string(num_partitions_);
     const std::string output_root_text = output_root_.string();
     std::initializer_list<bp::basic_string_view<char>> args = {
+        "worker",
         "--master-host", "127.0.0.1",
         "--master-port", port_text,
         "--worker-id", worker_id,
@@ -763,13 +773,13 @@ void Master::begin_accepting() {
     );
 }
 
-void Master::execute() {
+void Master::execute(const fs::path& output_root) {
     if (acceptor_.is_open()) {
         throw std::logic_error("Master has already started");
     }
 
     tcp::acceptor listener(io_, tcp::endpoint(tcp::v4(), 0));
-    output_root_ = create_output_root();
+    output_root_ = create_output_root(output_root);
     acceptor_ = std::move(listener);
     begin_accepting();
     for (int i = 0; i < num_workers_; i++) {

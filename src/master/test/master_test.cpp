@@ -416,6 +416,20 @@ TEST_F(MasterStartupTest, EachJobCreatesItsOwnOutputDirectory) {
     EXPECT_TRUE(boost::filesystem::remove(second.output_root()));
 }
 
+TEST_F(MasterStartupTest, CreatesRequestedOutputDirectoryAndRejectsStaleResults) {
+    start_master(TEST_FILE_1, 40, 5);
+    const auto root = master().output_root() / "nested" / "job";
+    boost::asio::io_context io;
+    Master job(io, TEST_FILE_1, 40, 5, {}, 0, 0);
+    job.execute(root);
+    EXPECT_EQ(job.output_root(), root);
+    ASSERT_TRUE(boost::filesystem::create_directory(root / "map_task_0"));
+
+    Master retry(io, TEST_FILE_1, 40, 5, {}, 0, 0);
+    EXPECT_THROW(retry.execute(root), std::invalid_argument);
+    EXPECT_TRUE(boost::filesystem::is_directory(root / "map_task_0"));
+}
+
 TEST_F(MasterStartupTest, BasicStartup1) {
     std::uintmax_t task_size = 40;
     start_master(TEST_FILE_1, task_size, 5);

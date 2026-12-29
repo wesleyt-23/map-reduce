@@ -84,7 +84,8 @@ public:
         std::shared_ptr<map_reduce::Connection> connection);
 
     // Starts the listener and workers. Keep the master alive while running the event loop.
-    void execute();
+    // An empty path selects a unique temporary directory. A supplied directory must be new or empty.
+    void execute(const boost::filesystem::path& output_root = {});
 
 private:
     void create_tasks();

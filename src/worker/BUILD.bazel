@@ -1,15 +1,9 @@
-load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
 
-cc_binary(
-    name = "worker",
-    srcs = ["worker.cpp"],
-    copts = ["-std=c++17"],
-    deps = [
-        ":worker_runtime",
-        "@cli11//:cli11",
-    ],
+cc_library(
+    name = "functions",
+    hdrs = ["functions.h"],
     visibility = ["//visibility:public"],
 )
 
@@ -19,6 +13,7 @@ cc_library(
     srcs = ["worker_runtime.cpp"],
     copts = ["-std=c++17"],
     deps = [
+        ":functions",
         "//src/connection:connection",
         "//src/rpc:rpc",
         "@boost.asio//:boost.asio",
