@@ -124,6 +124,22 @@ cc_test(
 )
 
 cc_test(
+    name = "worker_runtime_test",
+    size = "small",
+    srcs = ["test/worker_runtime_test.cpp"],
+    copts = ["-std=c++17"],
+    deps = [
+        ":worker_runtime",
+        "//src/connection:connection",
+        "//src/rpc:rpc",
+        "@boost.asio//:boost.asio",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+        "@nlohmann_json//:json",
+    ],
+)
+
+cc_test(
     name = "map_task_execution_test",
     size = "small",
     srcs = ["test/map_task_execution_test.cpp"],

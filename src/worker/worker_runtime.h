@@ -47,6 +47,7 @@ using ReduceFunction = std::function<void(
 )>;
 
 class WorkerRuntime {
+    friend class WorkerRuntimeTest;
     friend class MapTaskExecutionTest;
     friend class ReduceTaskExecutionTest;
 public:
