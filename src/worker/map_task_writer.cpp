@@ -1,13 +1,10 @@
 #include "src/worker/map_task_writer.h"
 
-#include <iostream>
-
 MapTaskWriter::MapTaskWriter(int partitions, std::size_t buffer_threshold,
-                             Task& task, std::string& dir_path) :
-                             num_partitions_(partitions),
-                             buffer_threshold_(buffer_threshold),
-                             task_(task),
-                             dir_path_(dir_path) {
+                             Task& task, std::string& dir_path)
+    : TaskWriter(task, dir_path),
+      num_partitions_(partitions),
+      buffer_threshold_(buffer_threshold) {
     if (num_partitions_ <= 0) {
         throw std::invalid_argument("Number of partitions must be positive");
     }
@@ -22,42 +19,6 @@ MapTaskWriter::MapTaskWriter(int partitions, std::size_t buffer_threshold,
     } catch (...) {
         cancel();
         throw;
-    }
-}
-
-bool MapTaskWriter::publish() {
-    try {
-        flush();
-        const auto final_path = dir_path_.parent_path() / task_.task_id;
-
-        boost::system::error_code ec;
-        boost::filesystem::rename(dir_path_, final_path, ec);
-
-        if (!ec) {
-            return true;
-        }
-
-        if (ec == boost::system::errc::directory_not_empty ||
-            ec == boost::system::errc::file_exists) {
-            cancel();
-            return false;
-        }
-        throw boost::filesystem::filesystem_error(
-            "Failed to publish map task", dir_path_, final_path, ec
-        );
-    } catch (...) {
-        cancel();
-        throw;
-    }
-}
-
-void MapTaskWriter::cancel() {
-    boost::system::error_code ec;
-    boost::filesystem::remove_all(dir_path_, ec);
-
-    if (ec) {
-        std::cerr <<"Failed to clean up " << dir_path_
-            << "(" << ec.message() << ")" << std::endl;
     }
 }
 
@@ -111,12 +72,10 @@ void MapTaskWriter::flush_partition(int partition) {
 
     boost::filesystem::ofstream file;
     file.exceptions(std::ios::failbit | std::ios::badbit);
-    file.open(partition_path(partition), std::ios::app);
+    file.open(partition_path(partition), std::ios::binary | std::ios::app);
 
     for (const auto& entry : buffer) {
-        file << entry.key.size() <<":" <<entry.key
-            << "\n" << entry.value.size()
-            << ":" << entry.value << "\n";
+        file << task_writer::encode(entry.key, entry.value);
     }
     file.close();
     buffer.clear();

@@ -25,6 +25,8 @@ cc_library(
         "@nlohmann_json//:json",
         ":worker_queue",
         ":map_task_writer",
+        ":reduce_task_writer",
+        ":reduce_iterator",
         "@boost.filesystem//:boost.filesystem",
     ],
     visibility = ["//visibility:public"],
@@ -36,10 +38,105 @@ cc_library(
     srcs = ["map_task_writer.cpp"],
     copts = ["-std=c++17"],
     deps = [
+        ":task_writer",
+        "@boost.filesystem//:boost.filesystem",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "reduce_task_writer",
+    hdrs = ["reduce_task_writer.h"],
+    srcs = ["reduce_task_writer.cpp"],
+    copts = ["-std=c++17"],
+    deps = [
+        ":task_writer",
         ":worker_queue",
         "@boost.filesystem//:boost.filesystem",
     ],
     visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "reduce_iterator",
+    hdrs = ["reduce_iterator.h"],
+    srcs = ["reduce_iterator.cpp"],
+    copts = ["-std=c++17"],
+    deps = [
+        ":task_writer",
+        ":worker_queue",
+        "@boost.filesystem//:boost.filesystem",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "task_writer",
+    hdrs = ["task_writer.h"],
+    srcs = ["task_writer.cpp"],
+    copts = ["-std=c++17"],
+    deps = [
+        ":worker_queue",
+        "@boost.filesystem//:boost.filesystem",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+cc_test(
+    name = "task_writer_test",
+    size = "small",
+    srcs = ["test/task_writer_test.cpp"],
+    copts = ["-std=c++17"],
+    deps = [
+        ":task_writer",
+        "@boost.filesystem//:boost.filesystem",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "reduce_iterator_test",
+    size = "small",
+    srcs = ["test/reduce_iterator_test.cpp"],
+    copts = ["-std=c++17"],
+    deps = [
+        ":reduce_iterator",
+        ":map_task_writer",
+        ":worker_queue",
+        "@boost.filesystem//:boost.filesystem",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "worker_queue_test",
+    size = "small",
+    srcs = ["test/worker_queue_test.cpp"],
+    copts = ["-std=c++17"],
+    deps = [
+        ":worker_queue",
+        "//src/rpc:rpc",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "worker_runtime_test",
+    size = "small",
+    srcs = ["test/worker_runtime_test.cpp"],
+    copts = ["-std=c++17"],
+    deps = [
+        ":worker_runtime",
+        "//src/connection:connection",
+        "//src/rpc:rpc",
+        "@boost.asio//:boost.asio",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+        "@nlohmann_json//:json",
+    ],
 )
 
 cc_test(
@@ -49,6 +146,23 @@ cc_test(
     copts = ["-std=c++17"],
     data = ["//data:inputs"],
     deps = [
+        ":worker_queue",
+        ":worker_runtime",
+        "//src/rpc:rpc",
+        "@boost.filesystem//:boost.filesystem",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "reduce_task_execution_test",
+    size = "small",
+    srcs = ["test/reduce_task_execution_test.cpp"],
+    copts = ["-std=c++17"],
+    deps = [
+        ":map_task_writer",
+        ":task_writer",
         ":worker_queue",
         ":worker_runtime",
         "//src/rpc:rpc",

@@ -20,6 +20,7 @@ struct Task {
     std::optional<int> reduce_partition;
     std::optional<std::uintmax_t> offset = 0;
     std::optional<std::uintmax_t> end_offset = 0;
+    std::optional<std::vector<std::string>> map_tasks;
     std::shared_ptr<std::atomic_bool> is_cancelled 
         = std::make_shared<std::atomic_bool>(false);
 };
@@ -36,6 +37,7 @@ public:
     EnqueueResult enqueue(std::shared_ptr<Task> task);
     void cancel_task(const std::string& task_id);
     std::shared_ptr<Task> poll();
+    void shutdown();
 
 private:
     std::mutex mutex_;
@@ -43,4 +45,5 @@ private:
     std::deque<std::string> queue_;
     std::unordered_map<std::string, std::shared_ptr<Task>> byTaskId_;
     int capacity_;
+    bool is_shutdown = false;
 };

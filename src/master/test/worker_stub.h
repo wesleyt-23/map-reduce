@@ -22,6 +22,7 @@ public:
     WorkerStub(std::string& master_host, unsigned short master_port, std::string& worker_id, int capacity,
         double success_rate, boost::asio::io_context& io, Mode mode);
     const std::unordered_map<std::string, int> recieved_assignments() const;
+    std::size_t assignment_request_count() const;
     const std::unordered_set<std::string>& finished_tasks() const;
     void complete_task(const std::string& task_id, const boost::filesystem::path& output_path);
     void fail_task(const std::string& task_id);
@@ -37,6 +38,7 @@ private:
     boost::asio::io_context& io_;
     std::shared_ptr<map_reduce::Connection> connection_;
     std::unordered_map<std::string, int> recieved_assignments_;
+    std::size_t assignment_request_count_ = 0;
     std::unordered_set<std::string> finished_tasks_;
     std::unordered_map<std::string, int> finished_attempts_;
     std::mt19937 gen_;

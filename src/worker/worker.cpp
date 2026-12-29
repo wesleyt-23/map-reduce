@@ -9,7 +9,7 @@
 void map(std::string document, std::string contents, const Emit& emit) {
 }
 
-void reduce(int partition, std::string_view intermediate) {
+void reduce(std::string key, const Next& next, const ReduceEmit& emit) {
 }
 
 int main(int argc, char* argv[]) {

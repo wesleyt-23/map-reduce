@@ -3,6 +3,7 @@
 #include <boost/asio.hpp>
 
 #include <array>
+#include <cstddef>
 #include <deque>
 #include <functional>
 #include <memory>
@@ -17,6 +18,8 @@ using net::ip::tcp;
 
 class Connection : public std::enable_shared_from_this<Connection> {
 public:
+    static constexpr std::size_t max_message_size = 10000;
+
     using MessageHandler = std::function<void(
         std::shared_ptr<Connection>,
         std::string_view

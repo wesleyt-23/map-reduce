@@ -58,6 +58,7 @@ void WorkerStub::parse_message(std::shared_ptr<map_reduce::Connection>& connecti
 void WorkerStub::handle_assign_task(std::shared_ptr<map_reduce::Connection>& connection, json j) {
     AssignTaskRequest request = {};
     j.get_to(request);
+    ++assignment_request_count_;
     const bool accepted = dist_(gen_) < assign_success_rate_;
     if (accepted) {
         const auto finished = finished_attempts_.find(request.identity.task_id);
@@ -88,6 +89,10 @@ void WorkerStub::handle_assign_task(std::shared_ptr<map_reduce::Connection>& con
 
 const std::unordered_map<std::string, int> WorkerStub::recieved_assignments() const {
     return recieved_assignments_;
+}
+
+std::size_t WorkerStub::assignment_request_count() const {
+    return assignment_request_count_;
 }
 
 const std::unordered_set<std::string>& WorkerStub::finished_tasks() const {

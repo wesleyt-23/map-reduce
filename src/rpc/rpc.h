@@ -6,6 +6,7 @@
 #include <optional>
 #include <string>
 #include <variant>
+#include <vector>
 
 enum class MessageType {
     AssignTaskRequest = 1,
@@ -32,6 +33,7 @@ struct MapAssignment {
 
 struct ReduceAssignment {
     int partition;
+    std::vector<std::string> map_tasks;
 };
 
 struct AssignTaskIdentity {

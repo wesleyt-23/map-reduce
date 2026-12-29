@@ -55,9 +55,10 @@ void to_json(json& message, const AssignTaskRequest& request) {
         message["location"] = map->location;
         message["offset"] = map->offset;
         message["end_offset"] = map->end_offset;
-    } else {
+    } else if (const auto* reduce = std::get_if<ReduceAssignment>(&request.assignment)){
         message["task_type"] = TaskType::Reduce;
-        message["partition"] = std::get<ReduceAssignment>(request.assignment).partition;
+        message["partition"] = reduce->partition;
+        message["map_tasks"] = reduce->map_tasks;
     }
 }
 
@@ -144,7 +145,10 @@ void from_json(const json& message, AssignTaskRequest& request) {
     case TaskType::Reduce:
         request = {
             std::move(identity),
-            ReduceAssignment{read_integer<int>(message, "partition")},
+            ReduceAssignment {
+                read_integer<int>(message, "partition"),
+                message.at("map_tasks").get<std::vector<std::string>>()
+            },
         };
         return;
     }

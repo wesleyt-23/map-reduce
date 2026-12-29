@@ -6,6 +6,10 @@ WorkerQueue::WorkerQueue (int capacity) : capacity_(capacity) {}
 EnqueueResult WorkerQueue::enqueue(std::shared_ptr<Task> task) {
     std::lock_guard lock(mutex_);
 
+    if (is_shutdown) {
+        return {AssignTaskStatus::UNKNOWN_FAILURE, std::nullopt};
+    }
+
     auto stored_task = byTaskId_.find(task->task_id);
     if (stored_task == byTaskId_.end() && queue_.size() >= capacity_) {
         return {AssignTaskStatus::BUSY, std::nullopt};
@@ -45,7 +49,10 @@ std::shared_ptr<Task> WorkerQueue::poll() {
     std::unique_lock lock(mutex_);
 
     for (;;) {
-        queue_ready_.wait(lock, [this] { return !queue_.empty(); });
+        queue_ready_.wait(lock, [this] { return !queue_.empty() || is_shutdown; });
+        if (is_shutdown) {
+            return nullptr;
+        }
 
         auto entry = byTaskId_.find(queue_.front());
         if (entry == byTaskId_.end()) {
@@ -59,4 +66,16 @@ std::shared_ptr<Task> WorkerQueue::poll() {
         queue_.pop_front();
         return task;
     }
+}
+
+void WorkerQueue::shutdown() {
+    std::unique_lock lock(mutex_);
+
+    for (const auto& [id, task] : byTaskId_) {
+        task->is_cancelled->store(true);
+    }
+    is_shutdown = true;
+
+    queue_.clear();
+    queue_ready_.notify_all();
 }

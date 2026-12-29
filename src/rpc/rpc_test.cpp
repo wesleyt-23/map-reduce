@@ -6,6 +6,7 @@
 #include <limits>
 #include <stdexcept>
 #include <utility>
+#include <vector>
 
 namespace {
 
@@ -33,21 +34,49 @@ TEST(AssignTaskRequestTest, MapRoundTripsWithoutPartitionCount) {
     EXPECT_EQ(json(request), map_message);
 }
 
-TEST(AssignTaskRequestTest, ReduceRoundTripsWithoutPartitionCount) {
-    const auto message = json::parse(R"({
-        "message_type": 1,
-        "task_type": 1,
-        "task_id": "reduce_task_2",
-        "attempt": 3,
-        "partition": 2
-    })");
-    const auto request = message.get<AssignTaskRequest>();
+const json reduce_message = json::parse(R"({
+    "message_type": 1,
+    "task_type": 1,
+    "task_id": "reduce_task_2",
+    "attempt": 3,
+    "partition": 2,
+    "map_tasks": ["output/map_task_0", "output/map task 1"]
+})");
+
+TEST(AssignTaskRequestTest, ReduceRoundTripsWithMapTaskLocations) {
+    const auto request = reduce_message.get<AssignTaskRequest>();
     EXPECT_EQ(request.identity.task_id, "reduce_task_2");
     EXPECT_EQ(request.identity.attempt, 3);
     const auto* reduce = std::get_if<ReduceAssignment>(&request.assignment);
     ASSERT_NE(reduce, nullptr);
     EXPECT_EQ(reduce->partition, 2);
+    EXPECT_EQ(reduce->map_tasks, (std::vector<std::string>{
+        "output/map_task_0", "output/map task 1"
+    }));
+    EXPECT_EQ(json(request), reduce_message);
+}
+
+TEST(AssignTaskRequestTest, ReduceRoundTripsEmptyMapTaskArray) {
+    auto message = reduce_message;
+    message["map_tasks"] = json::array();
+    const auto request = message.get<AssignTaskRequest>();
+    const auto* reduce = std::get_if<ReduceAssignment>(&request.assignment);
+    ASSERT_NE(reduce, nullptr);
+    EXPECT_TRUE(reduce->map_tasks.empty());
     EXPECT_EQ(json(request), message);
+}
+
+TEST(AssignTaskRequestTest, ReduceRejectsMissingOrInvalidMapTaskArray) {
+    auto message = reduce_message;
+    message.erase("map_tasks");
+    EXPECT_THROW(message.get<AssignTaskRequest>(), json::out_of_range);
+
+    for (const auto& invalid : {json(nullptr), json("output/map_task_0"), json(4),
+                                json::object(), json::array({"output/map_task_0", 4}),
+                                json::array({nullptr})}) {
+        message["map_tasks"] = invalid;
+        EXPECT_THROW(message.get<AssignTaskRequest>(), json::type_error);
+    }
 }
 
 TEST(AssignTaskRequestTest, RejectsInvalidPayloadWithReadableIdentity) {
