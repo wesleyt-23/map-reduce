@@ -21,6 +21,8 @@ public:
     };
     WorkerStub(std::string& master_host, unsigned short master_port, std::string& worker_id, int capacity,
         double success_rate, boost::asio::io_context& io, Mode mode);
+    bool registration_acknowledged() const { return registration_acknowledged_; }
+    bool received_job_complete() const { return received_job_complete_; }
     const std::unordered_map<std::string, int> recieved_assignments() const;
     std::size_t assignment_request_count() const;
     const std::unordered_set<std::string>& finished_tasks() const;
@@ -37,6 +39,8 @@ private:
     const double assign_success_rate_;
     boost::asio::io_context& io_;
     std::shared_ptr<map_reduce::Connection> connection_;
+    bool registration_acknowledged_ = false;
+    bool received_job_complete_ = false;
     std::unordered_map<std::string, int> recieved_assignments_;
     std::size_t assignment_request_count_ = 0;
     std::unordered_set<std::string> finished_tasks_;

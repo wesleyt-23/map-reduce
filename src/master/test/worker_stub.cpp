@@ -39,10 +39,21 @@ void WorkerStub::parse_message(std::shared_ptr<map_reduce::Connection>& connecti
     try {
         const json j = json::parse(data);
         const MessageType type = read_message_type(j);
-        if (type == MessageType::AssignTaskRequest) {
+        if (type == MessageType::RegisterWorkerAck) {
+            const auto ack = j.get<RegisterWorkerAck>();
+            if (ack.worker_id != worker_id_ || ack.capacity != capacity_) {
+                throw std::invalid_argument("Registration ACK does not match worker " + worker_id_);
+            }
+            registration_acknowledged_ = true;
+        } else if (!registration_acknowledged_) {
+            throw std::invalid_argument("Worker " + worker_id_ + " received a request before registration ACK");
+        } else if (type == MessageType::AssignTaskRequest) {
             handle_assign_task(connection, j);
         } else if (type == MessageType::CancelTaskRequest) {
             finished_tasks_.insert(j.get<CancelTaskRequest>().task_id);
+        } else if (type == MessageType::JobComplete) {
+            received_job_complete_ = true;
+            connection->close();
         } else {
             throw std::invalid_argument("Unexpected message type received by worker stub");
         }

@@ -27,6 +27,9 @@ int run_master(int argc, char* argv[]) {
     int num_partitions;
     int worker_capacity = 10;
     int num_workers = 2;
+    unsigned short listen_port = 0;
+    int max_concurrency = 2;
+    bool external_workers = false;
     app.add_option("--map-size", split_bytes,
                    "Size of map subproblem in bytes")
         ->required()
@@ -48,13 +51,23 @@ int run_master(int argc, char* argv[]) {
     app.add_option("--num-workers", num_workers, "Number of worker processes to launch")
         ->check(CLI::PositiveNumber)
         ->capture_default_str();
+    app.add_option("--num-concurrent", max_concurrency, "Max number of workers per task")
+        ->check(CLI::PositiveNumber)
+        ->capture_default_str();
+    app.add_option("--listen-port", listen_port, "Master's listening port")
+        ->check(CLI::Range(1, 65535));
+    app.add_flag("--external-workers", external_workers, "Use independently launched workers");
     CLI11_PARSE(app, argc, argv);
 
+    if (external_workers) {
+        num_workers = 0;
+    }
     const auto executable = bp::ext::exe(bp::current_pid());
     boost::asio::io_context io;
     Master master(io, file_path, split_bytes, num_partitions,
-                  executable, worker_capacity, num_workers);
-    master.execute(output_root);
+                  executable, worker_capacity, num_workers,
+                  max_concurrency, external_workers);
+    master.execute(output_root, listen_port);
     std::cout << "Job output directory " << master.output_root() << std::endl;
     io.run();
     return master.failed_task_count() == 0 ? 0 : 1;
@@ -74,6 +87,7 @@ int run_worker(int argc, char* argv[], MapFunction map, ReduceFunction reduce) {
     app.add_option("--master-port", master_port, "Master TCP port")
         ->required();
     app.add_option("--worker-id", worker_id, "ID assigned by the master")
+        ->envname("HOSTNAME")
         ->required();
     app.add_option("--capacity", capacity, "Maximum assigned tasks")
         ->check(CLI::NonNegativeNumber)
@@ -89,7 +103,7 @@ int run_worker(int argc, char* argv[], MapFunction map, ReduceFunction reduce) {
     WorkerRuntime runtime(std::move(map), std::move(reduce), std::move(master_host),
                           master_port, std::move(worker_id), capacity, num_partitions, output_root);
     runtime.run();
-    return 0;
+    return runtime.worker_failed() ? 1 : 0;
 }
 
 }  // namespace

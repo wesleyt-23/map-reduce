@@ -91,6 +91,14 @@ void to_json(json& message, const RegisterWorker& registration) {
     };
 }
 
+void to_json(json& message, const RegisterWorkerAck& ack) {
+    message = {
+        {"message_type", MessageType::RegisterWorkerAck},
+        {"worker_id", ack.worker_id},
+        {"capacity", ack.capacity},
+    };
+}
+
 void to_json(json& message, const TaskUpdate& update) {
     message = {
         {"message_type", MessageType::TaskUpdate},
@@ -202,6 +210,17 @@ void from_json(const json& message, RegisterWorker& registration) {
     };
 }
 
+void from_json(const json& message, RegisterWorkerAck& ack) {
+    if (read_message_type(message) != MessageType::RegisterWorkerAck) {
+        throw std::invalid_argument("Expected a register worker acknwoledge message");
+    }
+
+    ack =  {
+        message.at("worker_id").get<std::string>(),
+        read_integer<int>(message, "capacity")
+    };
+}
+
 void from_json(const json& message, TaskUpdate& update) {
     if (read_message_type(message) != MessageType::TaskUpdate) {
         throw std::invalid_argument("Expected a task pudate message");
@@ -253,4 +272,11 @@ void from_json(const json& message, CancelTaskRequest& cancel) {
          throw std::invalid_argument("Expected a cancel task message");
     }
     cancel = {read_required_string(message, "task_id")};
+}
+
+nlohmann::json job_complete() {
+    nlohmann::json res = {
+        {"message_type", MessageType::JobComplete}
+    };
+    return res;
 }

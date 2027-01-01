@@ -75,7 +75,7 @@ void wait_for_worker_exit(
 Master::Master(net::io_context& io, const std::string& input_path,
                std::uintmax_t split_bytes, int num_partitions,
                boost::filesystem::path worker_binary, int worker_capacity,
-               int num_workers, int max_concurrent)
+               int num_workers, int max_concurrent, bool isExternalMode)
     : io_(io),
       acceptor_(io),
       worker_binary_(std::move(worker_binary)),
@@ -92,6 +92,9 @@ Master::Master(net::io_context& io, const std::string& input_path,
     }
     if (worker_capacity_ < 0) {
         throw std::invalid_argument("Worker capacity must be nonnegative");
+    }
+    if (isExternalMode) {
+        mode_ = ExecutionMode::EXTERNAL;
     }
     create_tasks();
 }
@@ -127,14 +130,33 @@ const Master::WorkerState* Master::find_worker_state(const std::string& worker_i
 }
 
 void Master::disconnect_workers() {
-    std::unordered_set<std::shared_ptr<map_reduce::Connection>> connections_snapshot;
-    for (const auto [c, _] : connections_) {
-        connections_snapshot.insert(c);
-    }
-    for (auto c : connections_snapshot) {
-        c->close();
-    }
     acceptor_.close();
+    const auto connections_snapshot = connections_;
+
+    for (const auto& [c, id] : connections_snapshot) {
+        if (!id.has_value()) {
+            c->close();
+        } else {
+            c->send(job_complete().dump());
+        }
+    }
+    if (connections_.empty()) {
+        return;
+    }
+
+    shutdown_timer_.expires_after(std::chrono::seconds(10));
+    shutdown_timer_.async_wait(
+        [this](const boost::system::error_code& ec) {
+            if (ec) {
+                return;
+            }
+
+            const auto remaining = connections_;
+            for (const auto& [c, _] : remaining) {
+                c->close();
+            }
+        }
+    );
 }
 
 void Master::handle_job_failure() {
@@ -231,6 +253,11 @@ bool Master::register_worker(const std::string& worker_id, int capacity,
         return false;
     }
     connections_[connection] = worker_id;
+    nlohmann::json json = RegisterWorkerAck {
+        worker_id,
+        capacity
+    };
+    connection->send(json.dump());
     ready_workers_.insert(worker_id);
     dispatch_tasks();
     return true;
@@ -276,7 +303,6 @@ void Master::handle_task_timeout(const std::string& attempt_id, const std::strin
     }
     AttemptState& attempt = entry->second;
     if (state_ == MasterState::COMPLETE) {
-        attempt.connection->close();
         return;
     }
 
@@ -393,6 +419,9 @@ void Master::handle_disconnect(std::shared_ptr<map_reduce::Connection> connectio
         ready_workers_.erase(id);
     }
     connections_.erase(entry);
+    if (state_ == MasterState::COMPLETE && connections_.empty()) {
+        shutdown_timer_.cancel();
+    }
     const auto process = worker_id ? processes_.find(*worker_id) : processes_.end();
     if (process != processes_.end()) {
         async_terminate(process->second, [this, worker_id](boost::system::error_code ec) {
@@ -634,7 +663,6 @@ void Master::broadcast_task_completion(Task& task) {
 void Master::parse_message(const std::shared_ptr<Connection>& connection, std::string_view data) {
     try {
         if (state_ == MasterState::COMPLETE) {
-            connection->close();
             return;
         }
         const json j = json::parse(data);
@@ -773,16 +801,18 @@ void Master::begin_accepting() {
     );
 }
 
-void Master::execute(const fs::path& output_root) {
+void Master::execute(const fs::path& output_root, std::uint16_t listen_port) {
     if (acceptor_.is_open()) {
         throw std::logic_error("Master has already started");
     }
 
-    tcp::acceptor listener(io_, tcp::endpoint(tcp::v4(), 0));
+    tcp::acceptor listener(io_, tcp::endpoint(tcp::v4(), listen_port));
     output_root_ = create_output_root(output_root);
     acceptor_ = std::move(listener);
     begin_accepting();
-    for (int i = 0; i < num_workers_; i++) {
-        launch_worker("worker-" + std::to_string(i), worker_binary_, worker_capacity_);
+    if (mode_ == ExecutionMode::LOCAL){
+        for (int i = 0; i < num_workers_; i++) {
+            launch_worker("worker-" + std::to_string(i), worker_binary_, worker_capacity_);
+        }
     }
 }

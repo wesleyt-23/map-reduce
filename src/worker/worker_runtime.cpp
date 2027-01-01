@@ -67,12 +67,37 @@ WorkerRuntime::WorkerRuntime(MapFunction map, ReduceFunction reduce, std::string
     if (output_root_.empty()) {
         throw std::invalid_argument("Output root must not be empty");
     }
+    timer_ = std::make_shared<boost::asio::steady_timer>(io_);
 }
 
 void WorkerRuntime::run() {
     tcp::resolver resolver(io_);
     tcp::socket socket(io_);
-    net::connect(socket, resolver.resolve(master_host_, std::to_string(master_port_)));
+    constexpr int max_attempts = 5;
+    auto delay = std::chrono::milliseconds(500);
+
+    for (int attempt = 1; attempt <= max_attempts; ++attempt) {
+        try {
+            auto endpoints = resolver.resolve(
+                master_host_,
+                std::to_string(master_port_)
+            );
+
+            net::connect(socket, endpoints);
+            break;
+
+        } catch (const boost::system::system_error& error) {
+            if (attempt == max_attempts) {
+                throw;
+            }
+
+            std::cerr << "Connection failed: "
+                    << error.what() << std::endl;
+
+            std::this_thread::sleep_for(delay);
+            delay *= 2;
+        }
+    }
 
     connection_ = std::make_shared<map_reduce::Connection>(
         std::move(socket),
@@ -80,6 +105,7 @@ void WorkerRuntime::run() {
             parse_message(connection, data);
         },
         [this](std::shared_ptr<map_reduce::Connection> connection) {
+            timer_->cancel();
             queue_.shutdown();
         }
     );
@@ -94,6 +120,11 @@ void WorkerRuntime::run() {
         worker.join();
     }
 }
+
+bool WorkerRuntime::worker_failed() {
+    return failed_;
+}
+
 void WorkerRuntime::monitor_socket() {
     connection_->start();
     register_worker();
@@ -101,6 +132,14 @@ void WorkerRuntime::monitor_socket() {
 }
 void WorkerRuntime::register_worker() {
     const json registration = RegisterWorker{worker_id_, capacity_};
+    timer_->expires_after(std::chrono::seconds(5));
+    timer_->async_wait([this](const boost::system::error_code& ec) {
+        if (!ec) {
+            if (!is_connected_) {
+                connection_->close();
+            }
+        }
+    });
     connection_->send(registration.dump());
 }
 
@@ -292,10 +331,20 @@ void WorkerRuntime::parse_message(const std::shared_ptr<map_reduce::Connection>&
     try {
         const json message = json::parse(data);
         MessageType type = read_message_type(message);
-        if (type == MessageType::AssignTaskRequest) {
+
+        if (!is_connected_ && type != MessageType::RegisterWorkerAck) {
+            connection->close();
+            return;
+        }
+
+        if (type == MessageType::RegisterWorkerAck) {
+            handle_registration_ack(connection, message);
+        } else if (type == MessageType::AssignTaskRequest) {
             handle_assign_task(connection, message);
         } else if (type == MessageType::CancelTaskRequest) {
             handle_cancel_task(connection, message);
+        } else if (type == MessageType::JobComplete) {
+            handle_job_complete(connection, message);
         } else {
             throw std::invalid_argument("Unexpected message type received by worker");
         }
@@ -340,4 +389,19 @@ void WorkerRuntime::handle_cancel_task(const std::shared_ptr<map_reduce::Connect
                                         const json& message) {
     const auto request = message.get<CancelTaskRequest>();
     queue_.cancel_task(request.task_id);
+}
+
+void WorkerRuntime::handle_registration_ack(const std::shared_ptr<map_reduce::Connection>& connection,
+                                        const json& message) {
+    const auto ack = message.get<RegisterWorkerAck>();
+    if (ack.worker_id == worker_id_ && ack.capacity == capacity_) {
+        timer_->cancel();
+        is_connected_ = true;
+    }
+}
+
+void WorkerRuntime::handle_job_complete(const std::shared_ptr<map_reduce::Connection>& connection,
+                                        const json& message) {
+    failed_ = false;
+    connection_->close();
 }

@@ -1,0 +1,41 @@
+x-common: &common
+  image: map-reduce:local
+  volumes:
+    - ${INPUT_FILE}:/input.txt:ro
+    - ${OUTPUT_DIR}:/out
+  build: .
+    
+services:
+  master:
+    <<: *common
+    command:
+      - --external-workers
+      - --listen-port
+      - "7000"
+      - --file-path
+      - /input.txt
+      - --output-root
+      - /out
+      - --map-size
+      - "${MAP_SIZE:-65536}"
+      - --num-partitions
+      - "${NUM_PARTITIONS:-4}"
+      - --num-concurrent
+      - "${NUM_CONCURRENT:-2}"
+    restart: "no"
+  worker:
+    <<: *common
+    depends_on:
+      - master
+    command:
+      - worker
+      - --master-host
+      - master
+      - --master-port
+      - "7000"
+      - --output-root
+      - /out
+      - --num-partitions
+      - "${NUM_PARTITIONS:-4}"
+    restart: "on-failure:3"
+    

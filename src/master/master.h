@@ -26,6 +26,11 @@ class Connection;
 
 class Master {
 public:
+    enum class ExecutionMode {
+        LOCAL = 1,
+        EXTERNAL = 2
+    };
+
     enum class MasterState {
         MAP = 1,
         REDUCE = 2,
@@ -69,7 +74,8 @@ public:
     Master(boost::asio::io_context& io, const std::string& input_path,
            std::uintmax_t split_bytes, int num_partitions,
            boost::filesystem::path worker_binary, int worker_capacity,
-           int num_workers = 2, int max_concurrent = 2);
+           int num_workers = 2, int max_concurrent = 2,
+           bool isExternalMode = false);
 
     std::size_t pending_task_count() const noexcept;
     std::size_t failed_task_count() const noexcept;
@@ -85,7 +91,7 @@ public:
 
     // Starts the listener and workers. Keep the master alive while running the event loop.
     // An empty path selects a unique temporary directory. A supplied directory must be new or empty.
-    void execute(const boost::filesystem::path& output_root = {});
+    void execute(const boost::filesystem::path& output_root = {}, std::uint16_t listen_port = 0);
 
 private:
     void create_tasks();
@@ -114,6 +120,7 @@ private:
     void disconnect_workers();
 
     boost::asio::io_context& io_;
+    boost::asio::steady_timer shutdown_timer_{io_};
     boost::asio::ip::tcp::acceptor acceptor_;
     boost::filesystem::path worker_binary_;
     boost::filesystem::path output_root_;
@@ -127,6 +134,7 @@ private:
     const int MAX_CONCURRENT_WORKERS;
     int worker_capacity_;
     MasterState state_ = MasterState::MAP;
+    ExecutionMode mode_ = ExecutionMode::LOCAL;
 
     std::unordered_map<std::shared_ptr<map_reduce::Connection>, std::optional<std::string>> connections_;
     std::unordered_map<std::string, std::shared_ptr<boost::process::v2::process>> processes_;

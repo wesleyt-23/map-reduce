@@ -90,6 +90,7 @@ protected:
         io_.run_for(std::chrono::seconds(1));
         EXPECT_TRUE(io_.stopped()) << "The master still has outstanding I/O after shutdown";
         for (const auto& [id, worker] : workers_) {
+            EXPECT_TRUE(worker->received_job_complete()) << id;
             EXPECT_EQ(master().find_worker_state(id), nullptr) << id;
         }
         EXPECT_EQ(master().pending_task_count(), 0u);
@@ -395,13 +396,22 @@ private:
     bool all_workers_registered() const {
         for (const auto& [id, worker] : workers_) {
             const auto& state = master_->find_worker_state(worker->get_worker_id());
-            if (state == nullptr) return false;
+            if (state == nullptr || !worker->registration_acknowledged()) return false;
         }
         return true;
     }
 };
 
 // MASTER STARTUP TESTS
+TEST_F(MasterStartupTest, AcknowledgesRegistrationWithoutAssigningWork) {
+    start_master(TEST_FILE_1, TEST_FILE_1_SIZE, 1);
+    std::string id = "idle-worker";
+    auto& worker = add_worker(id, 0);
+    ASSERT_TRUE(assert_workers_registered());
+    EXPECT_EQ(worker.assignment_request_count(), 0u);
+    EXPECT_EQ(master().pending_task_count(), 1u);
+}
+
 TEST_F(MasterStartupTest, EachJobCreatesItsOwnOutputDirectory) {
     start_master(TEST_FILE_1, 40, 5);
     const auto& first_root = master().output_root();

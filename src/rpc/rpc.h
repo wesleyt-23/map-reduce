@@ -12,8 +12,10 @@ enum class MessageType {
     AssignTaskRequest = 1,
     AssignTaskResponse = 2,
     RegisterWorker = 3,
+    RegisterWorkerAck = 6,
     TaskUpdate = 4,
     CancelTaskRequest = 5,
+    JobComplete = 7
 };
 struct MessageHeader {
     std::string message_id;
@@ -69,6 +71,11 @@ struct RegisterWorker {
     int capacity;
 };
 
+struct RegisterWorkerAck {
+    std::string worker_id;
+    int capacity;
+};
+
 enum class TaskStatus {
     SUCCESS = 1,
     FAILURE = 2,
@@ -83,10 +90,12 @@ struct TaskUpdate {
     std::optional<std::string> output_path;
 };
 
+
 using Payload = std::variant<
     AssignTaskRequest,
     AssignTaskResponse,
     RegisterWorker,
+    RegisterWorkerAck,
     TaskUpdate,
     CancelTaskRequest
 >;
@@ -100,10 +109,13 @@ void from_json(const nlohmann::json& message, AssignTaskIdentity& identity);
 void to_json(nlohmann::json& message, const AssignTaskRequest& request);
 void to_json(nlohmann::json& message, const AssignTaskResponse& response);
 void to_json(nlohmann::json& message, const RegisterWorker& registration);
+void to_json(nlohmann::json& message, const RegisterWorkerAck& ack);
 void to_json(nlohmann::json& message, const TaskUpdate& update);
 void to_json(nlohmann::json& message, const CancelTaskRequest& cancel);
 void from_json(const nlohmann::json& message, AssignTaskRequest& request);
 void from_json(const nlohmann::json& message, AssignTaskResponse& response);
 void from_json(const nlohmann::json& message, RegisterWorker& registration);
+void from_json(const nlohmann::json& message, RegisterWorkerAck& ack);
 void from_json(const nlohmann::json& message, TaskUpdate& update);
 void from_json(const nlohmann::json& message, CancelTaskRequest& cancel);
+nlohmann::json job_complete();
